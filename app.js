@@ -320,8 +320,7 @@
   };
 
   var SYNC_FILTER_LABEL = {
-    'local': '로컬 (PC별 다름)',
-    'same': '공통 (확인됨)'
+    'local': '로컬 (PC별 다름)'
   };
 
   var PTR_KIND_LABEL = {
@@ -373,7 +372,7 @@
     unverifiedOnly: false,   // internal.unverified.length > 0 (full edition only)
     ptrFilter: 'all',        // 'all' | 'any' | 'object' | 'data' | 'dyn'
     minSize: 0,              // 0 | 4 | 64 | 256 | 1024
-    syncFilter: 'all',       // 'all' | 'local' | 'same'
+    syncFilter: 'all',       // 'all' | 'local'
     euddbFilter: 'all',      // 'all' | 'both' | 'scr-only' | 'upgraded' | 'euddb-only' (full edition only)
     autoSortForStorage: false,
     autoExpandedCatsForStorage: false,
@@ -1739,7 +1738,6 @@
   }
 
   function renderLBadge(l) {
-    if (l === 'same') return '<span class="badge badge-l-same">공통</span>';
     if (l === 'local') return '<span class="badge badge-l-local">로컬</span>';
     return '';
   }
@@ -2343,7 +2341,11 @@
       var r = row.r || '';
       var w = row.w || '';
       var v = state.isFull ? (row.v || '') : '';
-      var l = row.l || '';
+      var l = row.l === 'local' ? 'local' : '';
+      var lk = state.isFull ? (row.lk || '') : '';
+      var ln = state.isFull ? (row.ln || '') : '';
+      var lp = Boolean(state.isFull && row.lp);
+      var lsv = (state.isFull && row.lsv && typeof row.lsv === 'object') ? row.lsv : null;
       var g = row.g || '';
       var sg = row.sg || '';
       var dat = row.dat || '';
@@ -2429,7 +2431,7 @@
         KIND_LABEL[k] || '',
         CAT_LABEL[cat] || '',
         warn ? ((warn.type === 'bug' ? 'SC:R 버그 ' : warnLabel(warn) + ' ') + warn.msg) : '',
-        row.note || '', row.info || '', row.accessNote || '',
+        row.note || '', row.info || '', row.accessNote || '', ln,
         detailTexts.join(' '),
         tech,
         state.isFull ? (EUDDB_LABEL[euddbSrc] || '') : '',
@@ -2466,6 +2468,10 @@
         perm: perm,
         v: v,
         l: l,
+        lk: lk,
+        ln: ln,
+        lp: lp,
+        lsv: lsv,
         init: initVal,
         cleanZero: cleanZero,
         unionGuard: unionGuard,
@@ -2805,7 +2811,7 @@
       !state.unverifiedOnly &&
       state.ptrFilter === 'all' &&
       state.minSize === 0 &&
-      state.syncFilter === 'all' &&
+      state.syncFilter !== 'local' &&
       state.euddbFilter === 'all'
     );
   }
@@ -2857,7 +2863,7 @@
     }
 
     if (f.minSize > 0 && row._sortSize < f.minSize) return false;
-    if (f.syncFilter !== 'all' && row.l !== f.syncFilter) return false;
+    if (f.syncFilter === 'local' && row.l !== 'local') return false;
     if (state.isFull && f.euddbFilter !== 'all' && row.euddbSrc !== f.euddbFilter) return false;
 
     return true;
@@ -3487,8 +3493,7 @@
     if (state.isFull && state.unverifiedOnly) chips.push({ key: 'unverifiedOnly', label: '실측 대기 있음' });
     if (state.ptrFilter !== 'all') chips.push({ key: 'ptr', label: PTR_FILTER_LABEL[state.ptrFilter] || state.ptrFilter });
     if (state.minSize > 0) chips.push({ key: 'minSize', label: fmtMinSize(state.minSize) });
-    // The public edition says 공통 without the (확인됨) status word
-    if (state.syncFilter !== 'all') chips.push({ key: 'sync', label: (!state.isFull && state.syncFilter === 'same') ? '공통' : (SYNC_FILTER_LABEL[state.syncFilter] || state.syncFilter) });
+    if (state.syncFilter === 'local') chips.push({ key: 'sync', label: SYNC_FILTER_LABEL.local });
     if (state.isFull && state.euddbFilter !== 'all') chips.push({ key: 'euddb', label: EUDDB_LABEL[state.euddbFilter] || state.euddbFilter });
 
     return chips;
@@ -3809,7 +3814,7 @@
     state.unverifiedOnly = state.isFull ? Boolean(d.unverifiedOnly) : false;
     state.ptrFilter = d.ptrFilter;
     state.minSize = d.minSize;
-    state.syncFilter = d.syncFilter;
+    state.syncFilter = d.syncFilter === 'local' ? 'local' : 'all';
     state.euddbFilter = state.isFull ? d.euddbFilter : 'all';
     state.autoExpandedCatsForStorage = Boolean(d._autoExpandedCats && d.storageOnly && d.cats.size === 0);
 
@@ -4112,6 +4117,10 @@
         '<div class="section-bar">' +
           (sec.match
             ? '<div class="filter-input-wrap section-filter-wrap">' +
+                '<svg class="search-icon" width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">' +
+                  '<circle cx="7" cy="7" r="4.75" stroke="currentColor" stroke-width="1.5"/>' +
+                  '<path d="M10.6 10.6L14 14" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>' +
+                '</svg>' +
                 '<input type="search" class="btnsets-filter section-filter" data-section-filter="' + esc(sec.id) + '"' +
                   ' placeholder="필터" aria-label="' + esc(sec.filterLabel || sec.label) + '" autocomplete="off" spellcheck="false">' +
                 '<button type="button" class="search-clear input-clear-btn" data-section-clear="' + esc(sec.id) + '" aria-label="검색어 지우기" hidden>&times;</button>' +
@@ -4668,9 +4677,9 @@
     return '<div class="segmented trg-seg" role="group" aria-label="보기">' + html + '</div>';
   }
 
-  // Row marks are the exceptions only: 로컬 (local to the current player's screen) and 대기 (waits)
+  // Row marks are the exceptions only: CP (effect on current player's PC only) and 대기 (waits)
   function trgMarks(op) {
-    return (op.local ? '<span class="trg-mark trg-mark-local">로컬</span>' : '') +
+    return (op.local ? '<span class="trg-mark trg-mark-local">CP</span>' : '') +
       (op.wait ? '<span class="trg-mark trg-mark-wait">대기</span>' : '');
   }
 
@@ -5002,6 +5011,32 @@
     if (sec && state.section === 'triggers') renderSection(sec);
   }
 
+  // PC: redraw only the right panel and row mark so scroll and selection stay put
+  function trgRefreshPanel() {
+    var refs = state.sectionPanes && state.sectionPanes.triggers;
+    var split = refs ? refs.body.querySelector('.trg-split') : null;
+    if (!split) {
+      trgRerender();
+      return;
+    }
+    var old = split.querySelector('.trg-aside');
+    var sel = !trgIsCompact() && state.trg.sel ? state.trgOps.get(state.trg.sel) : null;
+    if (old) old.remove();
+    if (sel) {
+      split.insertAdjacentHTML('beforeend', trgPanel(sel));
+      var aside = split.querySelector('.trg-aside');
+      if (aside) attachSearchClear(aside);
+    }
+    split.classList.toggle('has-detail', Boolean(sel));
+    syncSectionDetailOverlay();
+    var trs = split.querySelectorAll('tr[data-trg-op]');
+    for (var k = 0; k < trs.length; k++) {
+      trs[k].classList.toggle('selected', trs[k].getAttribute('data-trg-op') === state.trg.sel);
+    }
+    var body = split.querySelector('.trg-aside .trg-aside-body');
+    if (body) body.scrollTop = 0;
+  }
+
   function trgOpenSheet(op, opener) {
     state.trg.sheetOp = op._key;
     state.trg.sheetArg = -1;
@@ -5091,12 +5126,12 @@
     if (e.target.closest('[data-trg-close]')) {
       state.trg.sel = '';
       state.trg.view = -1;
-      trgRerender();
+      trgRefreshPanel();
       return true;
     }
     if (e.target.closest('[data-trg-back]')) {
       state.trg.view = -1;
-      trgRerender();
+      trgRefreshPanel();
       return true;
     }
     var trgAi = e.target.closest('[data-trg-ai]');
@@ -5108,7 +5143,7 @@
     if (argBtn) {
       state.trg.view = parseInt(argBtn.getAttribute('data-trg-arg'), 10);
       state.trg.vq = '';
-      trgRerender();
+      trgRefreshPanel();
       return true;
     }
     var rowLink = e.target.closest('[data-trg-row]');
@@ -5125,7 +5160,7 @@
       } else {
         state.trg.sel = op._key;
         state.trg.view = -1;
-        trgRerender();
+        trgRefreshPanel();
       }
       return true;
     }
@@ -7806,6 +7841,7 @@
       ? '<span class="name-secondary" title="' + esc(row._secondary) + '">' + esc(row._secondary) + '</span>'
       : '';
 
+    var localHtml = row.l === 'local' ? renderLBadge('local') : '';
     var ptrHtml = renderPtrPill(row.ptr);
     var nonEngineHtml = (state.isFull && row.nonEngine) ? renderNonEnginePill(true) : '';
     var spanHtml = (state.isFull && row.probe && row.probe.span && state.storageOnly)
@@ -7831,7 +7867,7 @@
       groupCell = '<span class="kind-tag kind-tag-' + esc(row.k) + '">' + esc(KIND_SHORT[row.k] || row.k) + '</span>';
     }
 
-    var mobileMetaPills = nonEngineHtml + ptrHtml + spanHtml;
+    var mobileMetaPills = localHtml + nonEngineHtml + ptrHtml + spanHtml;
 
     return (
       '<tr class="' + rowClasses.join(' ') + '" data-row-id="' + esc(row.id) + '">' +
@@ -7843,7 +7879,7 @@
         '<td class="cell-name"><div class="cell-name-inner">' +
           '<div class="name-line-main">' + hitHtml + warnHtml + rowWarnHtml + primaryHtml + '</div>' +
           secondaryHtml +
-          '<div class="name-pills-desktop">' + ptrHtml + nonEngineHtml + spanHtml + akaHtml + '</div>' +
+          '<div class="name-pills-desktop">' + localHtml + ptrHtml + nonEngineHtml + spanHtml + akaHtml + '</div>' +
         '</div></td>' +
         '<td class="cell-group">' + groupCell + '</td>' +
         '<td class="cell-perm">' + renderPermBadge(row.perm) + '</td>' +
@@ -8354,7 +8390,7 @@
     } else {
       topBadges += '<span class="kind-tag kind-tag-' + esc(row.k) + '">' + esc(KIND_LABEL[row.k] || row.k) + '</span>';
     }
-    if (row.l) topBadges += renderLBadge(row.l);
+    if (row.l === 'local') topBadges += renderLBadge(row.l);
     topBadges += renderWarnPill(row.warn);
     if (state.isFull) {
       if (row.v) topBadges += renderVBadge(row.v, false);
@@ -8807,6 +8843,26 @@
           '<details class="tech-details">' +
             '<summary class="tech-summary">엔진 분석 근거 (고급)</summary>' +
             '<p class="tech-text">' + esc(row.tech) + '</p>' +
+          '</details>' +
+        '</div>'
+      );
+    }
+
+    if (state.isFull && (row.lsv || row.ln || row.lp)) {
+      var lsv = row.lsv;
+      var lsvVerdict = (lsv && lsv.verdict) ? lsv.verdict : (row.lp ? 'part' : 'local');
+      var lsvLine = lsv ? ('로컬 조사: ' + (lsv.verdict || '') + (lsv.who ? ' · ' + lsv.who : '')) : '';
+      html.push(
+        '<div class="detail-section">' +
+          '<details class="internal-details">' +
+            '<summary class="internal-summary">로컬 조사 <span class="internal-cnt mono">(' + esc(lsvVerdict) + ')</span></summary>' +
+            '<div class="internal-body"><div class="unv-item">' +
+              (row.lp ? '<div class="unv-meta"><span class="unv-vtype">일부만 로컬(배지 없음)</span></div>' : '') +
+              (row.ln ? '<div class="unv-q">' + esc(row.ln) + '</div>' : '') +
+              (lsvLine ? '<div class="unv-q">' + esc(lsvLine) + '</div>' : '') +
+              (lsv && lsv.note ? '<div class="unv-a">' + esc(lsv.note) + '</div>' : '') +
+              (lsv && lsv.evidence ? '<div class="unv-srcs mono">' + esc(lsv.evidence) + '</div>' : '') +
+            '</div></div>' +
           '</details>' +
         '</div>'
       );
@@ -9436,6 +9492,11 @@
 
   function applyHashFromLocation() {
     var raw = decodeURIComponent((window.location.hash || '').replace(/^#/, '')).trim();
+    // Old hash links carrying 'same' reset the removed sync filter to none
+    if (raw === 'same' || raw === 'sync=same' || state.syncFilter === 'same') {
+      state.syncFilter = 'all';
+      if (raw === 'same' || raw === 'sync=same') raw = '';
+    }
     var hashSec = getSection(raw);
     if (hashSec && hashSec.id !== 'dict') {
       if (state.section !== hashSec.id) setSection(hashSec.id, { updateHash: false });
@@ -10009,7 +10070,7 @@
       } else if (g === 'minSize') {
         d.minSize = parseInt(val, 10) || 0;
       } else if (g === 'sync') {
-        d.syncFilter = val;
+        d.syncFilter = (val === 'local' && d.syncFilter !== 'local') ? 'local' : 'all';
       } else if (g === 'euddb') {
         d.euddbFilter = val;
       }
@@ -10374,7 +10435,8 @@
         } else if (state.section === 'triggers' && state.trg.sel) {
           e.preventDefault();
           state.trg.sel = '';
-          trgRerender();
+          state.trg.view = -1;
+          trgRefreshPanel();
         } else if (state.section === 'dat' && state.dat.stack.length) {
           e.preventDefault();
           state.dat.stack = [];

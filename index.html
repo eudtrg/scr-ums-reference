@@ -108,8 +108,7 @@
                 <dt class="legend-v-only"><span class="badge badge-v">r</span></dt><dd class="legend-v-only">읽기 확인 (Read)</dd>
                 <dt class="legend-v-only"><span class="badge badge-v">w</span></dt><dd class="legend-v-only">쓰기 확인 (Write)</dd>
                 <dt class="legend-v-only"><span class="badge badge-v badge-v-strong">e</span></dt><dd class="legend-v-only">게임 효과 확인 (Effect)</dd>
-                <dt><span class="badge badge-l-same">공통</span></dt><dd>모든 참가자 공통 값</dd>
-                <dt><span class="badge badge-l-local">로컬</span></dt><dd>PC별로 다른 값</dd>
+                <dt><span class="badge badge-l-local">로컬</span></dt><dd>PC마다 다를 수 있는 값(키 · 마우스 · 화면 등). 조건으로 쓰고 공유 값을 바꾸면 방이 갈림</dd>
               </dl>
             </div>
             <div class="legend-section">
@@ -484,11 +483,9 @@
           </div>
 
           <div class="modal-sub-group">
-            <div class="modal-sub-label">동기화<span class="legend-full-only"> <span class="modal-sec-sub">확인된 항목만</span></span></div>
+            <div class="modal-sub-label">동기화</div>
             <div class="modal-opts" data-filter-group="sync">
-              <button type="button" class="m-pill" data-val="all"><span>전체</span><span class="m-cnt"></span></button>
               <button type="button" class="m-pill" data-val="local"><span>로컬 (PC별 다름)</span><span class="m-cnt"></span></button>
-              <button type="button" class="m-pill" data-val="same"><span>공통<span class="legend-full-only"> (확인됨)</span></span><span class="m-cnt"></span></button>
             </div>
           </div>
         </div>
