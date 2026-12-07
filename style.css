@@ -398,13 +398,6 @@ a {
   font-weight: 700;
 }
 
-.lang-toggle .lang-sep {
-  display: flex;
-  align-items: center;
-  color: var(--border-strong);
-  font-size: 12.5px;
-}
-
 /* English screen: the Korean name lines next to / under an English name are not shown */
 html[lang="en"] .trg-ko,
 html[lang="en"] .dat-ko,
@@ -712,14 +705,6 @@ button.dl-btn {
   opacity: 1;
 }
 
-.isc-legend {
-  margin: 0 2px 6px;
-  font-size: 12px;
-  line-height: 1.5;
-  color: var(--text-muted);
-  overflow-wrap: anywhere;
-}
-
 /* v3.23 beta fixes: section bar parts without content take no gap; the phone flags / value table in two layers (value + name
    above, the description below at full width) without the expand button; legend swatches as small row samples; the
    legend close button everywhere; the phone (?) only in the dictionary; the DAT EPD next to the address; byte map hits */
@@ -951,6 +936,177 @@ html[lang="en"] .gs-sub {
 
   .topic-table-wrap .keys-table.trg-layout-table td:nth-child(n+3) {
     grid-row: 2;
+  }
+}
+
+/* v3.26.1 legend popover (PC): align right edge to the topbar button row, match title left inset to content */
+@media (min-width: 640px) {
+  .topbar-right {
+    position: relative;
+  }
+
+  .topbar-right .legend-anchor {
+    position: static;
+  }
+
+  .legend-popover .legend-mobile-head {
+    padding: 8px 14px;
+    border-bottom: 1px solid var(--border);
+  }
+
+  .legend-popover .legend-mobile-title {
+    font-size: 13px;
+    font-weight: 700;
+  }
+}
+
+/* v3.26.1 PC icon-only legend and theme buttons (keep 검색 and Kor Eng as text) */
+@media (min-width: 640px) {
+  #legend-toggle,
+  #theme-toggle {
+    width: 28px;
+    padding: 0;
+  }
+
+  #legend-toggle .topbar-btn-text,
+  #theme-toggle .topbar-btn-text {
+    display: none;
+  }
+
+  #legend-toggle .mobile-icon-only:not([hidden]),
+  #theme-toggle .mobile-icon-only:not([hidden]) {
+    display: inline-block;
+  }
+}
+
+/* v3.26.1 DAT column values window (same 640px frame / mobile bottom sheet as the key table window) */
+.u-modal-dialog.u-modal-md.dat-col-modal {
+  width: min(640px, 100%);
+}
+
+html[lang="en"] .dat-col-modal .u-modal-subtitle {
+  display: none;
+}
+
+.dat-col-modal .topic-table-wrap {
+  margin: 0;
+}
+
+.topic-table-wrap .dat-col-table.trg-layout-table th,
+.topic-table-wrap .dat-col-table.trg-layout-table td {
+  min-width: 0;
+}
+
+.topic-table-wrap .dat-col-table.trg-layout-table th,
+.topic-table-wrap .dat-col-table.trg-layout-table td.dat-col-idx,
+.topic-table-wrap .dat-col-table.trg-layout-table td.dat-col-addr,
+.topic-table-wrap .dat-col-table.trg-layout-table td.dat-col-epd {
+  white-space: nowrap;
+}
+
+.dat-col-table .dat-ko {
+  font-size: 11px;
+  font-weight: 400;
+  color: var(--text-muted);
+}
+
+.dat-col-table .dat-part {
+  white-space: nowrap;
+}
+
+@media (max-width: 720px) {
+  .topic-table-wrap .dat-col-table.trg-layout-table thead {
+    display: none;
+  }
+
+  .topic-table-wrap .dat-col-table.trg-layout-table,
+  .topic-table-wrap .dat-col-table.trg-layout-table tbody {
+    display: block;
+    width: 100%;
+  }
+
+  .topic-table-wrap .dat-col-table.trg-layout-table tr {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) fit-content(45%);
+    column-gap: 12px;
+    row-gap: 2px;
+    padding: 6px 8px;
+    border-top: 1px solid var(--border);
+  }
+
+  .topic-table-wrap .dat-col-table.trg-layout-table td {
+    display: block;
+    min-width: 0;
+    padding: 0;
+    border: 0;
+  }
+
+  .topic-table-wrap .dat-col-table.trg-layout-table td.dat-col-val {
+    overflow-wrap: anywhere;
+  }
+
+  .topic-table-wrap .dat-col-table.trg-layout-table td:nth-child(4) {
+    grid-column: 1;
+    grid-row: 2;
+  }
+
+  .topic-table-wrap .dat-col-table.trg-layout-table td:nth-child(5) {
+    grid-column: 2 / 4;
+    grid-row: 2;
+  }
+}
+
+/* v3.26.1 cross-section back button (‹ 돌아가기): sticky above content, shifting table headers cleanly */
+.workspace > .xsec-back-bar {
+  position: sticky;
+  top: var(--sticky-back-top, var(--sticky-thead-top));
+  z-index: 19;
+  display: flex;
+  align-items: center;
+  height: 36px;
+  padding: 0 14px;
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+}
+
+.section-pane.has-xsec-back {
+  --xsec-back-h: 36px;
+}
+
+.section-pane .xsec-back-bar {
+  position: sticky;
+  top: calc(var(--topbar-h) + var(--section-bar-h));
+  z-index: 19;
+  display: flex;
+  align-items: center;
+  height: var(--xsec-back-h, 0px);
+  background: var(--surface);
+}
+
+.section-pane[data-section="download"] .xsec-back-bar {
+  top: var(--topbar-h);
+}
+
+.section-pane.has-xsec-back .sec-table th {
+  top: calc(var(--topbar-h) + var(--section-bar-h) + var(--xsec-back-h, 0px));
+}
+
+.section-pane.has-xsec-back .trg-aside {
+  top: calc(var(--topbar-h) + var(--section-bar-h) + var(--xsec-back-h, 0px));
+  max-height: calc(100vh - var(--topbar-h) - var(--section-bar-h) - var(--xsec-back-h, 0px) - 12px);
+  max-height: calc(100dvh - var(--topbar-h) - var(--section-bar-h) - var(--xsec-back-h, 0px) - 12px);
+}
+
+@media (max-width: 639px) {
+  .workspace > .xsec-back-bar {
+    padding: 0 10px;
+  }
+}
+
+@media (max-height: 480px) and (max-width: 960px) {
+  .workspace > .xsec-back-bar,
+  .section-pane .xsec-back-bar {
+    position: static;
   }
 }
 

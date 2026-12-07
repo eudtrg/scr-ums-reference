@@ -722,12 +722,14 @@
       I18N.lang = 'ko';
       if (trObserver) trObserver.disconnect();
       untrNode(document.body);
+      if (state.rows.length) renderFilterState();
       syncLangButton();
       return;
     }
     var go = function () {
       I18N.lang = 'en';
       syncLangButton();
+      if (state.rows.length) renderFilterState();
       trNode(document.body);
       if (trObserver) trObserver.observe(document.body, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: TR_ATTRS });
     };
@@ -1280,16 +1282,22 @@
 
   // '{n}건 더': the window closes, the section opens with the query in its filter (the view of its first result)
   function gsMore(s) {
+    var fromSec = state.section;
     var q = GS.q;
     var list = (GS.res && GS.res[s]) || [];
     closeOverlayDirect('common', false);
     if (s === 'dict') {
       gsGoDict(q);
+      if (fromSec !== 'dict') setXsecBack('dict');
       return;
     }
     var first = list.length ? list[0].go : null;
     if (s === 'triggers' && first) {
       var mode = first.topic ? 'topics' : first.mode;
+      if (!state.isFull && mode === 'topics') {
+        var nonTopic = list.filter(function (x) { return x.go && !x.go.topic; })[0];
+        mode = nonTopic ? nonTopic.go.mode : 'layout';
+      }
       if (mode !== state.trg.mode) {
         state.trg.mode = mode;
         state.trg.sel = '';
@@ -1306,6 +1314,7 @@
       }
     }
     setSection(s, { query: q, replaceHash: true });
+    if (fromSec !== s) setXsecBack(s);
   }
 
   function gsGo(x, el) {
@@ -1347,7 +1356,8 @@
     var t = state.datTables.get(tid);
     if (!t) return;
     var col = colName ? t._col[colName] : null;
-    xsecGo(col ? { sec: 'dat', dat: [{ t: tid, i: col.first }], col: col.name } : { sec: 'dat', table: tid, dat: [] }, el);
+    var opener = (el && els.commonModal && els.commonModal.contains(el)) ? null : el;
+    xsecGo(col ? { sec: 'dat', dat: [{ t: tid, i: col.first }], col: col.name } : { sec: 'dat', table: tid, dat: [] }, opener);
     if (col) datFocusCol(col.name);
   }
 
@@ -1363,6 +1373,155 @@
     if (!cell) return;
     cell.parentElement.classList.add('dat-col-hit');
     cell.parentElement.scrollIntoView({ block: 'nearest' });
+  }
+
+  /* v3.26.1 DAT column values window: opened from a DAT dictionary row's 'DAT에서 보기 ›' button */
+  function datColCanModal(t, col) {
+    return Boolean(t && col && Array.isArray(col.values) && col.width > 0 && col.values.length === col.last - col.first + 1);
+  }
+
+  function datColValueHtml(col, v) {
+    if (col.kind === 'link' || col.to) {
+      var named = datValueName(col, v);
+      if (named) return '<span class="dat-ln mono">' + v + '</span> ' + datNameHtml(named);
+      var to = state.datTables.get(col.to);
+      var nm = datItemName(to, v);
+      return '<span class="dat-ln mono">' + v + '</span>' + (nm ? ' ' + datNameHtml(nm) : '');
+    }
+    if (col.isc) {
+      var isc = state.iscById.get(Number(v));
+      if (!isc) return esc(String(v));
+      return '<span class="dat-ln mono">' + isc.id + '</span>' + (isc.name ? ' ' + datNameHtml(isc.name) : '');
+    }
+    if (col.tbl) {
+      var str = tblItem(v);
+      if (!str) return esc(String(v));
+      return '<span class="dat-ln mono">' + v + '</span> ' + esc(str.enD);
+    }
+    return datValueHtml(col, v);
+  }
+
+  function datColValueSearch(col, v) {
+    var en = I18N.lang === 'en';
+    if (col.kind === 'link' || col.to) {
+      var named = datValueName(col, v);
+      if (named) return v + ' ' + named + (en ? ' ' + trText(named, 'dat') : '');
+      var nm = datItemName(state.datTables.get(col.to), v);
+      return v + (nm ? ' ' + nm : '');
+    }
+    if (col.isc) {
+      var isc = state.iscById.get(Number(v));
+      return isc ? (isc.id + (isc.name ? ' ' + isc.name : '')) : String(v);
+    }
+    if (col.tbl) {
+      var str = tblItem(v);
+      return str ? (v + ' ' + str.enD) : String(v);
+    }
+    if (col.kind === 'flags') return datHex(v) + ' ' + v;
+    if (col.kind === 'group') {
+      var whole = BigInt(v);
+      var shift = 0n;
+      return (col.parts || []).map(function (p) {
+        var bits = BigInt(p[1] * 8);
+        var part = (whole >> shift) & ((1n << bits) - 1n);
+        shift += bits;
+        return p[2] + (p[3] ? ' ' + p[3] : '') + ' ' + part.toString();
+      }).join(' ');
+    }
+    if (col.type === 'Hp8') return datPlain(col, v) + ' ' + v;
+    var nm2 = datValueName(col, v);
+    if (nm2) return v + ' ' + nm2 + (en ? ' ' + trText(nm2, 'dat') : '');
+    if (col.unit) {
+      var cv = datConvert(col.unit, Number(v));
+      return v + ' ' + cv + (en ? ' ' + trText(cv, 'ui') : '');
+    }
+    return String(v);
+  }
+
+  function datColEntries(t, col) {
+    var out = [];
+    for (var i = col.first; i <= col.last; i++) {
+      var v = datRaw(col, i);
+      if (v === null) continue;
+      var name = datItemName(t, i);
+      var addr = col.address + (i - col.first) * col.width;
+      var hex = fmtHex(addr);
+      var ep = toEpd(addr);
+      var epdText = 'EPD ' + ep.epd + (ep.rem ? ' (+' + ep.rem + 'B)' : '');
+      var valHtml = datColValueHtml(col, v);
+      var hay = [i, name, datColValueSearch(col, v)].join('\n').toLowerCase();
+      out.push({ i: i, name: name, valHtml: valHtml, hex: hex, epd: ep.epd, epdText: epdText, hay: hay });
+    }
+    return out;
+  }
+
+  function datColRowsHtml(entries, q) {
+    var tokens = String(q || '').toLowerCase().split(/\s+/).filter(Boolean);
+    var rows = entries.filter(function (e) {
+      return tokens.every(function (tk) { return e.hay.indexOf(tk) !== -1; });
+    });
+    if (!rows.length) return '';
+    return rows.map(function (e) {
+      return '<tr>' +
+        '<td class="mono dat-col-idx">' + e.i + '</td>' +
+        '<td class="dat-col-name" data-tr-skip>' + datNameHtml(e.name) + '</td>' +
+        '<td class="dat-col-val" data-tr-sec="dat">' + e.valHtml + '</td>' +
+        '<td class="mono dat-col-addr"><button type="button" class="copy-inline" data-copy="' + e.hex + '">' + e.hex + '</button></td>' +
+        '<td class="mono dat-col-epd"><button type="button" class="copy-inline" data-copy="' + e.epd + '">' + esc(e.epdText) + '</button></td>' +
+      '</tr>';
+    }).join('');
+  }
+
+  function openDatColModal(tid, colName, opener) {
+    var t = state.datTables.get(tid);
+    var col = t && colName ? t._col[colName] : null;
+    if (!datColCanModal(t, col)) {
+      datGotoCol(tid, colName, opener);
+      return;
+    }
+    var rowId = datColLinks().toRow.get(t.id + ':' + col.name);
+    var row = rowId ? state.rowById.get(rowId) : null;
+    var title = (row && row.n) ? row.n : (t.id + '.dat - ' + col.en);
+    var ko = (row && row.ko) ? row.ko : (col.ko || '');
+    var entries = datColEntries(t, col);
+    var renderBody = function (q) {
+      var trs = datColRowsHtml(entries, q);
+      if (!trs) return '<div class="u-modal-empty">일치 없음</div>';
+      return '<div class="topic-table-wrap"><table class="trg-layout-table topic-table dat-col-table">' +
+        '<thead><tr><th>번호</th><th>이름</th><th>값</th><th>주소</th><th>EPD</th></tr></thead>' +
+        '<tbody>' + trs + '</tbody></table></div>';
+    };
+    openModal({
+      title: title,
+      subtitleHtml: ko ? '<span class="dat-ko">' + esc(ko) + '</span>' : '',
+      toolbar: '<input type="search" class="u-modal-search dat-col-filter" placeholder="번호 · 이름 · 값" aria-label="' + esc(title) + '" autocomplete="off" spellcheck="false">',
+      body: renderBody(''),
+      footer: '<button type="button" class="trg-val-link dat-col-open-sec" data-goto-dat="' + esc(t.id + ':' + col.name) + '">DAT 섹션에서 열기 ›</button>',
+      size: 'md',
+      opener: opener
+    });
+    els.commonModalDialog.classList.add('dat-col-modal');
+    var f = els.commonModalToolbar.querySelector('.dat-col-filter');
+    if (f) {
+      f.addEventListener('input', function () {
+        els.commonModalBody.innerHTML = renderBody(f.value);
+        els.commonModalBody.scrollTop = 0;
+      });
+    }
+  }
+
+  /* v3.26.1 cross-section back button: shown at the top-left of the arrived section after an in-page link */
+  function setXsecBack(secId) {
+    state.xsecBackSec = secId || '';
+    if (els.dictXsecBack) els.dictXsecBack.hidden = state.xsecBackSec !== 'dict';
+    var panes = state.sectionPanes || {};
+    for (var id in panes) {
+      if (!Object.prototype.hasOwnProperty.call(panes, id)) continue;
+      var on = state.xsecBackSec === id;
+      if (panes[id].xsecBack) panes[id].xsecBack.hidden = !on;
+      panes[id].pane.classList.toggle('has-xsec-back', on);
+    }
+    updateStickyOffsets();
   }
 
   function gsInit() {
@@ -1381,6 +1540,18 @@
       if (more) gsMore(more.getAttribute('data-gs-more'));
     });
     document.addEventListener('click', function (e) {
+      var xback = e.target.closest('[data-xsec-back]');
+      if (xback) {
+        setXsecBack('');
+        history.back();
+        return;
+      }
+      var openDat = e.target.closest('[data-open-dat-col]');
+      if (openDat) {
+        var dp = openDat.getAttribute('data-open-dat-col').split(':');
+        openDatColModal(dp[0], dp[1], openDat);
+        return;
+      }
       var toDat = e.target.closest('[data-goto-dat]');
       if (toDat) {
         var p = toDat.getAttribute('data-goto-dat').split(':');
@@ -1669,18 +1840,21 @@
 
   /* Sticky Offsets, Body Scroll Lock & Overlay History Stack */
   function updateStickyOffsets() {
+    var backH = (els.dictXsecBack && !els.dictXsecBack.hidden) ? els.dictXsecBack.offsetHeight : 0;
     if (isMobileLayout()) {
       // header row + section tab row, then sticky search (44px) + scope bar (36px)
       var mTop = ((els.topbar && els.topbar.offsetHeight) || 40) + 80;
       document.documentElement.style.setProperty('--sticky-context-top', mTop + 'px');
-      document.documentElement.style.setProperty('--sticky-thead-top', mTop + 'px');
+      document.documentElement.style.setProperty('--sticky-back-top', mTop + 'px');
+      document.documentElement.style.setProperty('--sticky-thead-top', (mTop + backH) + 'px');
       return;
     }
     var topH = (els.topbar && els.topbar.offsetHeight) || 44;
     var ctrlH = (els.controlsBar && els.controlsBar.offsetHeight) || 0;
     var ctxH = (els.contextBar && !els.contextBar.hidden) ? els.contextBar.offsetHeight : 0;
     document.documentElement.style.setProperty('--sticky-context-top', (topH + ctrlH) + 'px');
-    document.documentElement.style.setProperty('--sticky-thead-top', (topH + ctrlH + ctxH) + 'px');
+    document.documentElement.style.setProperty('--sticky-back-top', (topH + ctrlH + ctxH) + 'px');
+    document.documentElement.style.setProperty('--sticky-thead-top', (topH + ctrlH + ctxH + backH) + 'px');
   }
 
   function syncScrollTopBtn() {
@@ -1792,6 +1966,7 @@
       if (els.datSheet) els.datSheet.hidden = true;
     } else if (type === 'legend') {
       els.legendPopover.hidden = true;
+      positionLegendPopover();
       els.legendToggle.setAttribute('aria-expanded', 'false');
     } else if (type === 'sidebar') {
       els.sidebar.classList.remove('open');
@@ -3286,12 +3461,13 @@
     var suffix = '';
 
     if (state.navType === 'all' && !state.query && chips.length === 0 && state.cats.size === 1 && state.cats.has('game')) {
-      suffix = ' · 기본';
+      suffix = ' ' + tr('· 기본', null, 'ui');
     }
 
-    els.resultCount.textContent = count.toLocaleString() + '건' + suffix;
+    var countStr = count.toLocaleString();
+    els.resultCount.textContent = tr('{n}건', { n: countStr }, 'ui') + suffix;
     els.resultCount.title = state.navType === 'all'
-      ? ('전체 ' + state.rows.length.toLocaleString() + '건 중 ' + count.toLocaleString() + '건 표시')
+      ? tr('전체 {a}건 중 {b}건 표시', { a: state.rows.length.toLocaleString(), b: countStr }, 'ui')
       : '';
     els.searchClear.hidden = !state.query;
     if (els.mobileSortBtn) {
@@ -3805,6 +3981,7 @@
           '<span class="result-count section-count"></span>' +
           '<span class="section-bar-extra"></span>' +
         '</div>' +
+        '<div class="xsec-back-bar" hidden><button type="button" class="compact-btn xsec-back-btn" data-xsec-back>‹ 돌아가기</button></div>' +
         '<div class="section-body"></div>' +
         '<div class="btnsets-more-bar section-more" hidden>' +
           '<button type="button" class="compact-btn" data-section-more="' + esc(sec.id) + '">더 보기</button>' +
@@ -3820,7 +3997,8 @@
         body: pane.querySelector('.section-body'),
         more: pane.querySelector('.section-more'),
         extra: pane.querySelector('.section-bar-extra'),
-        side: pane.querySelector('.sec-side .nav-list')
+        side: pane.querySelector('.sec-side .nav-list'),
+        xsecBack: pane.querySelector('.xsec-back-bar')
       };
     }
   }
@@ -3828,6 +4006,7 @@
   function renderSection(sec) {
     var refs = state.sectionPanes && state.sectionPanes[sec.id];
     if (!refs || !sec.render) return;
+    if (sec.id === 'triggers' && !state.isFull && state.trg.mode === 'topics') state.trg.mode = 'layout';
     var q = (state.sectionQuery[sec.id] || '').trim();
     var pq = parseSearchQuery(q);
     var list = (pq.type === 'empty' || !sec.match) ? sec.items() : sec.match(pq, true);
@@ -3872,6 +4051,7 @@
     }
     var changed = state.section !== sec.id;
     state.section = sec.id;
+    if (state.xsecBackSec && state.xsecBackSec !== sec.id) setXsecBack('');
     applySectionVisibility();
     if (sec.id !== 'dict') renderSection(sec);
     renderSectionTabs();
@@ -3885,6 +4065,7 @@
   }
 
   function openSectionFromTab(id, replaceHash) {
+    setXsecBack('');
     if (id === state.section) return;
     if (id === 'dict') {
       setSection('dict', { replaceHash: replaceHash });
@@ -3906,7 +4087,9 @@
   }
 
   function trgSidebar() {
-    return sideItems([['layout', '구조'], ['cond', '조건', trgCount('cond')], ['act', '액션', trgCount('act')], ['topics', '주제', topicList().length]], 'data-trg-mode', state.trg.mode);
+    var items = [['layout', '구조'], ['cond', '조건', trgCount('cond')], ['act', '액션', trgCount('act')]];
+    if (state.isFull) items.push(['topics', '주제', topicList().length]);
+    return sideItems(items, 'data-trg-mode', state.trg.mode);
   }
 
   function datSidebar() {
@@ -4320,6 +4503,7 @@
       ['act', '액션 <span class="mono">' + trgCount('act') + '</span>'],
       ['topics', '주제 <span class="mono">' + topicList().length + '</span>']
     ];
+    if (!state.isFull) modes.pop();
     var html = '';
     for (var i = 0; i < modes.length; i++) {
       var on = state.trg.mode === modes[i][0];
@@ -4717,6 +4901,7 @@
   // becomes the detail's, so one back returns to Triggers either way.
   function trgOpenDictRow(rowId, opener) {
     if (!state.rowById.has(rowId)) return;
+    var fromSec = state.section;
     var top = state.overlayStack.length > 0 ? state.overlayStack[state.overlayStack.length - 1] : null;
     if (top && top.type === 'common' && top.pushed) {
       closeOverlayDirect('common', false);
@@ -4729,6 +4914,7 @@
     } else {
       openDetail(rowId, true, opener);
     }
+    if (fromSec !== 'dict') setXsecBack('dict');
     if (state.filteredRows.some(function (r) { return r.id === rowId; })) {
       ensureRowRenderedAndScroll(rowId, 'nearest');
     }
@@ -4739,6 +4925,7 @@
     var modeBtn = e.target.closest('[data-trg-mode]');
     if (modeBtn) {
       var mode = modeBtn.getAttribute('data-trg-mode');
+      if (!state.isFull && mode === 'topics') mode = 'layout';
       if (mode !== state.trg.mode) {
         state.trg.mode = mode;
         state.trg.sel = '';
@@ -5918,7 +6105,7 @@
         .map(function (e) { return Object.assign({}, e); });
       has = state.ai.stack.length > 0;
     } else if (x.sec === 'triggers') {
-      if (x.mode) state.trg.mode = x.mode;
+      if (x.mode) state.trg.mode = (!state.isFull && x.mode === 'topics') ? 'layout' : x.mode;
       var trgOp = x.sel ? state.trgOps.get(x.sel) : null;
       state.trg.sel = trgOp && !trgIsCompact() ? x.sel : '';
       state.trg.view = trgOp && typeof x.view === 'number' ? x.view : -1;
@@ -5953,6 +6140,7 @@
   }
 
   function xsecGo(x, opener) {
+    var fromSec = state.section;
     var cur = xsecSnapshot();
     if (cur) {
       try {
@@ -5961,6 +6149,7 @@
       } catch (e) {}
     }
     xsecShow(x, opener, true, null);
+    if (fromSec !== x.sec) setXsecBack(x.sec);
   }
 
   /* AI Script section: the aiscript.bin / bwscript.bin scripts (aiscript/ tables) with the text of ai_text.txt.
@@ -6089,7 +6278,6 @@
     return (
       '<div class="detail-section">' +
         '<div class="detail-sec-title">명령</div>' +
-        (state.aiData.legend ? '<p class="isc-legend">' + esc(state.aiData.legend) + '</p>' : '') +
         '<div class="trg-card isc-ticks ai-lines"><div class="isc-grp">' +
           shown.map(function (c) {
             return (
@@ -6701,7 +6889,6 @@
     return (
       '<div class="detail-section">' +
         '<div class="detail-sec-title">명령</div>' +
-        (state.iscData.legend ? '<p class="isc-legend">' + esc(state.iscData.legend) + '</p>' : '') +
         '<div class="trg-card isc-ticks">' +
           (frames ? '<div class="isc-head"><span class="isc-tick">틱</span><span class="isc-frame">프레임</span></div>' : '') +
           html +
@@ -8369,7 +8556,10 @@
     // v3.24: the DAT column at this address; the two order ID fields open the orders.dat list
     var datTo = row.dat ? datColLinks().toCol.get(row.id) : null;
     if (datTo) {
-      html.push('<div class="detail-section detail-actions"><button type="button" class="compact-btn" data-goto-dat="' + esc(datTo.t + ':' + datTo.col) + '">DAT에서 보기 ›</button></div>');
+      var datT = state.datTables.get(datTo.t);
+      var datC = datT && datTo.col ? datT._col[datTo.col] : null;
+      var datAttr = datColCanModal(datT, datC) ? 'data-open-dat-col' : 'data-goto-dat';
+      html.push('<div class="detail-section detail-actions"><button type="button" class="compact-btn" ' + datAttr + '="' + esc(datTo.t + ':' + datTo.col) + '">DAT에서 보기 ›</button></div>');
     }
     if (row.sg === 'CUnit' && (row._offset === 0x4D || row._offset === 0xA6)) {
       html.push('<div class="detail-section detail-actions"><button type="button" class="compact-btn" data-goto-dat="orders:">orders.dat 오더 목록 ›</button></div>');
@@ -8565,6 +8755,7 @@
     if (!els.commonModal || !els.commonModalDialog) return;
     var o = opts || {};
     els.commonModalDialog.classList.remove('u-modal-md', 'u-modal-lg', 'u-modal-xl', 'u-modal-tall', 'topic-modal', 'dl-modal', 'gs-modal', 'keys-modal');
+    els.commonModalDialog.classList.remove('dat-col-modal');
     els.commonModalDialog.removeAttribute('data-tr-sec');
     els.commonModalTitle.removeAttribute('data-tr-sec');
     els.commonModalBack.removeAttribute('data-tr-sec');
@@ -9152,6 +9343,22 @@
     requestCloseOverlay('sidebar');
   }
 
+  // v3.26.1: on PC, align the legend popover's right edge to the topbar button row, clamping to 8px left
+  function positionLegendPopover() {
+    if (!els.legendPopover) return;
+    if (els.legendPopover.hidden || isMobileLayout()) {
+      els.legendPopover.style.left = '';
+      els.legendPopover.style.right = '';
+      return;
+    }
+    els.legendPopover.style.left = '';
+    els.legendPopover.style.right = '0';
+    var rect = els.legendPopover.getBoundingClientRect();
+    if (rect.left < 8) {
+      els.legendPopover.style.right = (rect.left - 8) + 'px';
+    }
+  }
+
   function openLegend() {
     els.legendPopover.hidden = false;
     els.legendToggle.setAttribute('aria-expanded', 'true');
@@ -9160,6 +9367,7 @@
       if (els.legendClose) els.legendClose.focus();
     }
     syncLayoutClasses();
+    positionLegendPopover();
   }
 
   function closeLegend() {
@@ -10035,6 +10243,7 @@
       if (state.section === 'iscript' && trgIsCompact() !== state.isc.compact) renderSection(getSection('iscript'));
       if (state.section === 'ai' && trgIsCompact() !== state.ai.compact) renderSection(getSection('ai'));
       syncLayoutClasses();
+      positionLegendPopover();
       updateStickyOffsets();
       if (!isDetailOverlay()) {
         var curDw = parseInt(getComputedStyle(document.documentElement).getPropertyValue('--detail-w'), 10);
@@ -10048,6 +10257,7 @@
     });
 
     window.addEventListener('popstate', function (e) {
+      if (state.xsecBackSec) setXsecBack('');
       // v3.23: one stepped screen of the common modal back (the screen before it, as its ‹ name button does)
       if (state.modalSteps && state.modalSteps.length && els.commonModal && !els.commonModal.hidden &&
           ((e.state && e.state.modalStep) || 0) < state.modalSteps.length) {
@@ -10094,6 +10304,7 @@
       if (els.topbar) stickyObserver.observe(els.topbar);
       if (els.controlsBar) stickyObserver.observe(els.controlsBar);
       if (els.contextBar) stickyObserver.observe(els.contextBar);
+      if (els.dictXsecBack) stickyObserver.observe(els.dictXsecBack);
       if (els.workspace) stickyObserver.observe(els.workspace);
     }
 
@@ -10132,6 +10343,7 @@
     state.sortDir = 'asc';
     state.focusedId = null;
     state.section = 'dict';
+    setXsecBack('');
     applySectionVisibility();
     renderSectionTabs();
     els.searchInput.value = '';
@@ -10145,6 +10357,7 @@
     els.topbar = $('topbar');
     els.workspace = $('workspace');
     els.controlsBar = $('controls-bar');
+    els.dictXsecBack = $('dict-xsec-back');
     els.engineVersion = $('engine-version');
     els.editionBadge = $('edition-badge');
     els.sidebarEngineVersion = $('sidebar-engine-version');

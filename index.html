@@ -54,7 +54,7 @@
         <span class="topbar-btn-text">검색</span>
       </button>
       <div class="legend-anchor">
-        <button type="button" id="legend-toggle" class="topbar-btn" aria-label="기호 범례" aria-expanded="false" aria-controls="legend-popover">
+        <button type="button" id="legend-toggle" class="topbar-btn" title="기호 범례" aria-label="기호 범례" aria-expanded="false" aria-controls="legend-popover">
           <svg class="mobile-icon-only" width="18" height="18" viewBox="0 0 16 16" fill="none" aria-hidden="true">
             <circle cx="8" cy="8" r="6.25" stroke="currentColor" stroke-width="1.5"/>
             <path d="M6.25 6.3a1.85 1.85 0 013.45.9c0 1.15-1.7 1.45-1.7 2.55" stroke="currentColor" stroke-width="1.45" stroke-linecap="round"/>
@@ -132,8 +132,8 @@
           </div>
         </div>
       </div>
-      <button type="button" id="lang-toggle" class="topbar-btn lang-toggle" aria-label="언어 전환" aria-pressed="false"><span class="lang-half on" data-lang="ko">Kor</span><span class="lang-sep" aria-hidden="true">/</span><span class="lang-half" data-lang="en">Eng</span></button>
-      <button type="button" id="theme-toggle" class="topbar-btn" aria-label="테마 전환">
+      <button type="button" id="lang-toggle" class="topbar-btn lang-toggle" aria-label="언어 전환" aria-pressed="false"><span class="lang-half on" data-lang="ko">Kor</span><span class="lang-half" data-lang="en">Eng</span></button>
+      <button type="button" id="theme-toggle" class="topbar-btn" title="테마 전환" aria-label="테마 전환">
         <svg id="theme-icon-moon" class="mobile-icon-only" width="17" height="17" viewBox="0 0 16 16" fill="none" aria-hidden="true">
           <path d="M13.2 10.1A5.8 5.8 0 015.9 2.8a5.8 5.8 0 107.3 7.3z" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/>
         </svg>
@@ -256,6 +256,10 @@
       </div>
 
       <div id="context-bar" class="context-bar" hidden></div>
+
+      <div id="dict-xsec-back" class="xsec-back-bar" hidden>
+        <button type="button" class="compact-btn xsec-back-btn" data-xsec-back>‹ 돌아가기</button>
+      </div>
 
       <div id="bytemap-section" class="bytemap-section" hidden></div>
 
