@@ -1069,7 +1069,7 @@
       for (var i = 0; i < tb.rows; i++) {
         var o = tb.id === 'orders' && Array.isArray(tb.orders) ? tb.orders[i] : null;
         add('dat', [tb.names[i]], o ? [o[1], o[2]] : [], i,
-          '<span class="mono">' + esc(tb.id) + ' · ' + i + '</span> ' + esc(tb.names[i]), { sec: 'dat', dat: [{ t: tb.id, i: i }] }, 'orders');
+          '<span class="mono">' + esc(tb.id) + '</span> · <span class="mono">' + i + '</span> ' + esc(tb.names[i]), { sec: 'dat', dat: [{ t: tb.id, i: i }] }, 'orders');
       }
     });
     state.chkSections.forEach(function (s) {
@@ -1578,10 +1578,40 @@
     return window.innerWidth < 640;
   }
 
+  var DETAIL_DEFAULT_W = 440;
+  var DETAIL_MIN_W = 360;
+  var DETAIL_MAX_W = 720;
+  var DETAIL_LIST_MIN_W = 480;
+  var DETAIL_RESIZER_HTML = '<div class="detail-resizer" role="separator" aria-orientation="vertical" aria-label="상세 패널 폭 조절"></div>';
+
+  function getDetailWidth() {
+    var v = parseInt(getComputedStyle(document.documentElement).getPropertyValue('--detail-w'), 10);
+    return Number.isFinite(v) ? v : DETAIL_DEFAULT_W;
+  }
+
   function isDetailOverlay() {
-    if (window.innerWidth >= 1380) return false;
-    if (window.innerWidth >= 1120 && document.body.classList.contains('sidebar-collapsed')) return false;
-    return true;
+    if (window.innerWidth <= 720) return true;
+    var sideW = (window.innerWidth >= 860 && !document.body.classList.contains('sidebar-collapsed')) ? 224 : 0;
+    return (window.innerWidth - sideW - getDetailWidth()) < DETAIL_LIST_MIN_W;
+  }
+
+  function syncSectionDetailOverlay() {
+    var panes = state.sectionPanes || {};
+    var wide = window.innerWidth > 720;
+    var dw = getDetailWidth();
+    var sideCollapsed = window.innerWidth >= 860 && document.body.classList.contains('sidebar-collapsed');
+    for (var id in panes) {
+      if (!Object.prototype.hasOwnProperty.call(panes, id)) continue;
+      var pane = panes[id].pane;
+      var split = panes[id].body ? panes[id].body.querySelector('.trg-split') : null;
+      if (!split) continue;
+      if (!wide || !split.classList.contains('has-detail')) {
+        split.classList.remove('trg-detail-overlay');
+        continue;
+      }
+      var sideW = (pane.classList.contains('has-side') && !sideCollapsed) ? 224 : 0;
+      split.classList.toggle('trg-detail-overlay', (window.innerWidth - sideW - dw) < DETAIL_LIST_MIN_W);
+    }
   }
 
   function parseHexVal(val) {
@@ -1841,6 +1871,18 @@
   /* Sticky Offsets, Body Scroll Lock & Overlay History Stack */
   function updateStickyOffsets() {
     var backH = (els.dictXsecBack && !els.dictXsecBack.hidden) ? els.dictXsecBack.offsetHeight : 0;
+    var panes = state.sectionPanes || {};
+    var mobSec = window.innerWidth <= 720;
+    for (var sid in panes) {
+      if (!Object.prototype.hasOwnProperty.call(panes, sid)) continue;
+      var sRefs = panes[sid];
+      if (!sRefs || !sRefs.pane || !sRefs.bar) continue;
+      if (mobSec && !sRefs.pane.hidden && sRefs.bar.offsetHeight > 0) {
+        sRefs.pane.style.setProperty('--section-bar-h', sRefs.bar.offsetHeight + 'px');
+      } else {
+        sRefs.pane.style.removeProperty('--section-bar-h');
+      }
+    }
     if (isMobileLayout()) {
       // header row + section tab row, then sticky search (44px) + scope bar (36px)
       var mTop = ((els.topbar && els.topbar.offsetHeight) || 40) + 80;
@@ -1864,6 +1906,7 @@
   }
 
   function syncBodyScrollLock() {
+    if (document.body.classList.contains('detail-resizing')) return;
     var needsLock =
       !els.filterModal.hidden ||
       Boolean(els.commonModal && !els.commonModal.hidden) ||
@@ -1872,7 +1915,7 @@
       Boolean(els.datSheet && !els.datSheet.hidden) ||
       (!els.legendPopover.hidden && isMobileLayout()) ||
       els.sidebar.classList.contains('open') ||
-      (!els.detailPanel.hidden && isDetailOverlay());
+      (!els.detailPanel.hidden && window.innerWidth <= 720);
 
     if (needsLock && !state.scrollLocked) {
       state.savedScrollY = window.scrollY || window.pageYOffset || 0;
@@ -1889,16 +1932,25 @@
   }
 
   function syncLayoutClasses() {
-    var splitOpen = !els.detailPanel.hidden && !isDetailOverlay();
+    var overlay = isDetailOverlay();
+    var splitOpen = !els.detailPanel.hidden && !overlay;
+    var commonOpen = Boolean(els.commonModal && !els.commonModal.hidden);
+    var sideW = (window.innerWidth >= 860 && !document.body.classList.contains('sidebar-collapsed')) ? 224 : 0;
+    var listW = window.innerWidth - sideW - (splitOpen ? getDetailWidth() : 0);
     document.body.classList.toggle('detail-split-open', splitOpen);
+    document.body.classList.toggle('detail-overlay', overlay && window.innerWidth > 720);
+    document.body.classList.toggle('has-common-modal', commonOpen);
+    document.body.classList.toggle('list-compact', splitOpen && listW < 720);
     if (!els.detailPanel.hidden) {
-      els.detailBackdrop.hidden = !isDetailOverlay();
+      // Keep list visible and interactive on PC overlay; suppress backdrop under common modal
+      els.detailBackdrop.hidden = !(overlay && window.innerWidth <= 720 && !commonOpen);
     } else {
       els.detailBackdrop.hidden = true;
     }
     if (els.legendBackdrop) {
       els.legendBackdrop.hidden = els.legendPopover.hidden || !isMobileLayout();
     }
+    syncSectionDetailOverlay();
     syncBodyScrollLock();
   }
 
@@ -1947,6 +1999,7 @@
         break;
       }
     }
+    var closedRowId = '';
     if (type === 'filter') {
       els.filterModal.hidden = true;
       state.modalDraft = null;
@@ -1973,12 +2026,17 @@
       els.sidebarBackdrop.hidden = true;
       els.sidebarToggle.setAttribute('aria-expanded', 'false');
     } else if (type === 'detail') {
+      closedRowId = state.selectedId || '';
       state.selectedId = null;
+      state.focusedId = null;
       state.detailJumpCount = 0;
       els.detailPanel.hidden = true;
       syncRowSelectionUI();
     }
     syncLayoutClasses();
+    if (type === 'detail' && closedRowId && restoreOpener !== false && state.section === 'dict') {
+      ensureRowRenderedAndScroll(closedRowId, 'nearest');
+    }
     if (restoreOpener !== false) restoreFocus(opener);
   }
 
@@ -3607,7 +3665,7 @@
     btn.classList.toggle('active', isActive);
     btn.classList.toggle('m-pill-zero', count === 0);
     var cntEl = btn.querySelector('.m-cnt');
-    if (cntEl) cntEl.textContent = '(' + count.toLocaleString() + ')';
+    if (cntEl) cntEl.textContent = count.toLocaleString();
   }
 
   function syncModalUI() {
@@ -4007,6 +4065,37 @@
     openSectionFromTab(id);
   }
 
+  function attachSearchClear(root) {
+    if (!root || !root.querySelectorAll) return;
+    var inputs = root.querySelectorAll('input.u-modal-search, input.keys-filter');
+    for (var i = 0; i < inputs.length; i++) {
+      var inp = inputs[i];
+      if (!inp.parentNode || inp.parentNode.classList.contains('filter-input-wrap')) continue;
+      var wrap = document.createElement('div');
+      wrap.className = 'filter-input-wrap ' + (inp.classList.contains('keys-filter') ? 'keys-filter-wrap' : 'modal-search-wrap');
+      inp.parentNode.insertBefore(wrap, inp);
+      wrap.appendChild(inp);
+      var btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'search-clear input-clear-btn';
+      btn.setAttribute('aria-label', '검색어 지우기');
+      btn.innerHTML = '&times;';
+      btn.hidden = !inp.value;
+      wrap.appendChild(btn);
+      (function (field, clearBtn) {
+        field.addEventListener('input', function () {
+          clearBtn.hidden = !field.value;
+        });
+        clearBtn.addEventListener('click', function () {
+          field.value = '';
+          clearBtn.hidden = true;
+          field.dispatchEvent(new Event('input', { bubbles: true }));
+          field.focus();
+        });
+      })(inp, btn);
+    }
+  }
+
   function buildSectionPanes() {
     state.sectionPanes = {};
     var anchor = els.appShell;
@@ -4022,8 +4111,11 @@
         (sec.sidebar ? '<aside class="sec-side" aria-label="' + esc(sec.label) + '"><nav class="sidebar-nav"><div class="nav-list"></div></nav></aside><div class="sec-main">' : '') +
         '<div class="section-bar">' +
           (sec.match
-            ? '<input type="search" class="btnsets-filter section-filter" data-section-filter="' + esc(sec.id) + '"' +
-              ' placeholder="필터" aria-label="' + esc(sec.filterLabel || sec.label) + '" autocomplete="off" spellcheck="false">'
+            ? '<div class="filter-input-wrap section-filter-wrap">' +
+                '<input type="search" class="btnsets-filter section-filter" data-section-filter="' + esc(sec.id) + '"' +
+                  ' placeholder="필터" aria-label="' + esc(sec.filterLabel || sec.label) + '" autocomplete="off" spellcheck="false">' +
+                '<button type="button" class="search-clear input-clear-btn" data-section-clear="' + esc(sec.id) + '" aria-label="검색어 지우기" hidden>&times;</button>' +
+              '</div>'
             : '') +
           '<span class="result-count section-count"></span>' +
           '<span class="section-bar-extra"></span>' +
@@ -4039,7 +4131,10 @@
       anchor = pane;
       state.sectionPanes[sec.id] = {
         pane: pane,
+        bar: pane.querySelector('.section-bar'),
+        filterWrap: pane.querySelector('.section-filter-wrap'),
         filter: pane.querySelector('.section-filter'),
+        filterClear: pane.querySelector('[data-section-clear]'),
         count: pane.querySelector('.section-count'),
         body: pane.querySelector('.section-body'),
         more: pane.querySelector('.section-more'),
@@ -4062,10 +4157,19 @@
     var limit = isMobileLayout() && !sec.noPaging ? Math.min(list.length, limitBase) : list.length;
     refs.body.innerHTML = sec.render(list.slice(0, limit), pq);
     refs.count.textContent = q ? list.length.toLocaleString() + '건' : '';
-    if (refs.filter) refs.filter.hidden = sec.id === 'triggers' && state.trg.mode === 'layout';  // v3.23: 구조 is a page, not a list
+    var hideFilter = (sec.id === 'triggers' && state.trg.mode === 'layout') ||
+      (sec.id === 'iscript' && state.isc.mode === 'rules') ||
+      (sec.id === 'ai' && state.ai.mode === 'rules');
+    if (refs.filterWrap) refs.filterWrap.hidden = hideFilter;
+    if (refs.filter) refs.filter.hidden = hideFilter;
+    if (refs.filterClear && refs.filter) refs.filterClear.hidden = !refs.filter.value;
+    if (refs.pane) refs.pane.classList.toggle('bar-hidden', hideFilter);
     refs.extra.innerHTML = sec.barExtra ? sec.barExtra() : '';
     if (refs.side) refs.side.innerHTML = sec.sidebar();
     if (sec.afterRender) sec.afterRender(refs);
+    attachSearchClear(refs.body);
+    syncSectionDetailOverlay();
+    updateStickyOffsets();
     var remaining = list.length - limit;
     refs.more.hidden = remaining <= 0;
   }
@@ -4128,8 +4232,9 @@
   function sideItems(items, attr, cur) {
     return items.map(function (it) {
       var on = it[0] === cur;
+      var cnt = typeof it[2] === 'number' ? it[2].toLocaleString() : esc(String(it[2]));
       return '<button type="button" class="nav-item' + (on ? ' active' : '') + '" ' + attr + '="' + esc(it[0]) + '" aria-pressed="' + on + '">' +
-        '<span class="nav-label">' + esc(it[1]) + '</span>' + (it.length > 2 ? '<span class="nav-count">' + it[2] + '</span>' : '') +
+        '<span class="nav-label">' + esc(it[1]) + '</span>' + (it.length > 2 ? '<span class="nav-count">' + cnt + '</span>' : '') +
       '</button>';
     }).join('');
   }
@@ -4717,6 +4822,7 @@
       : trgDetailBody(op);
     return (
       '<aside class="trg-aside" aria-label="' + esc(arg ? arg.name : op.name) + '">' +
+        DETAIL_RESIZER_HTML +
         '<div class="trg-aside-head">' +
           '<div class="trg-aside-title">' + headMain + '</div>' +
           '<button type="button" class="icon-btn" data-trg-close aria-label="닫기">' +
@@ -5332,6 +5438,7 @@
     var prev = datPrevName();
     return (
       '<aside class="trg-aside dat-aside" aria-label="' + esc(datItemName(t, top.i)) + '">' +
+        DETAIL_RESIZER_HTML +
         '<div class="trg-aside-head">' +
           '<div class="trg-aside-title">' +
             (prev ? '<button type="button" class="u-modal-back" data-dat-back>‹ ' + esc(prev) + '</button>' : '') +
@@ -5450,6 +5557,7 @@
     if (old) old.remove();
     if (html) split.insertAdjacentHTML('beforeend', html);
     split.classList.toggle('has-detail', Boolean(html));
+    syncSectionDetailOverlay();
     var sel = datSelectedRow();
     var trs = split.querySelectorAll('tr[data-dat-row]');
     for (var k = 0; k < trs.length; k++) {
@@ -5506,7 +5614,7 @@
     });
     return (
       '<button type="button" class="dat-pick" data-dat-pick aria-haspopup="dialog" aria-controls="dat-sheet">' +
-        '<span class="dat-pick-name">' + esc(t.id) + '</span> <span class="mono">' + t.rows + '</span>' +
+        '<span class="dat-pick-name">' + esc(t.id) + '</span> <span class="mono">' + t.rows.toLocaleString() + '</span>' +
         '<span class="scope-caret" aria-hidden="true">▾</span>' +
       '</button>' +
       '<div class="segmented trg-seg dat-seg" role="group" aria-label="표">' + segs + '</div>'
@@ -5530,7 +5638,7 @@
         '<button type="button" class="section-sheet-item dat-sheet-item' + (on ? ' active' : '') + '" data-dat-table="' + esc(x.id) + '"' +
         (on ? ' aria-current="true"' : '') + '>' +
           '<span class="section-sheet-name">' + esc(x.id) + '</span>' +
-          '<span class="dat-sheet-n mono">' + x.rows + '</span>' +
+          '<span class="dat-sheet-n mono">' + x.rows.toLocaleString() + '</span>' +
         '</button>';
     });
     els.datSheetBody.innerHTML = html;
@@ -5687,6 +5795,7 @@
   function chkPanel(s) {
     return (
       '<aside class="trg-aside chk-aside" aria-label="' + esc(s.id) + '">' +
+        DETAIL_RESIZER_HTML +
         '<div class="trg-aside-head">' +
           '<div class="trg-aside-title">' +
             '<h2 class="trg-detail-title">' + esc(s.id) + '</h2>' +
@@ -5783,6 +5892,7 @@
     if (old) old.remove();
     if (sel) split.insertAdjacentHTML('beforeend', chkPanel(sel));
     split.classList.toggle('has-detail', Boolean(sel));
+    syncSectionDetailOverlay();
     var trs = split.querySelectorAll('tr[data-chk-sec]');
     for (var k = 0; k < trs.length; k++) {
       trs[k].classList.toggle('selected', trs[k].getAttribute('data-chk-sec') === state.chk.sel);
@@ -5940,6 +6050,7 @@
   function tblPanel(it) {
     return (
       '<aside class="trg-aside tbl-aside" aria-label="' + esc(it.enD || it.key) + '">' +
+        DETAIL_RESIZER_HTML +
         '<div class="trg-aside-head">' +
           '<div class="trg-aside-title">' +
             '<h2 class="trg-detail-title">' + esc(it.enD) + '</h2>' +
@@ -6039,6 +6150,7 @@
     if (old) old.remove();
     if (sel) split.insertAdjacentHTML('beforeend', tblPanel(sel));
     split.classList.toggle('has-detail', Boolean(sel));
+    syncSectionDetailOverlay();
     var trs = split.querySelectorAll('tr[data-tbl-row]');
     for (var k = 0; k < trs.length; k++) {
       trs[k].classList.toggle('selected', parseInt(trs[k].getAttribute('data-tbl-row'), 10) === state.tbl.sel);
@@ -6323,10 +6435,11 @@
       (op ? op.letters : []).forEach(function (l, k) { if (l === 'L' && inView[c[2 + k]]) tagged[c[2 + k]] = true; });
     });
     var shown = state.ai.more ? run : run.slice(0, AI_LINE_PAGE);
+    var hasTags = shown.some(function (c) { return Boolean(tagged[c[0]]); });
     return (
       '<div class="detail-section">' +
         '<div class="detail-sec-title">명령</div>' +
-        '<div class="trg-card isc-ticks ai-lines"><div class="isc-grp">' +
+        '<div class="trg-card isc-ticks ai-lines' + (hasTags ? ' has-tags' : '') + '"><div class="isc-grp">' +
           shown.map(function (c) {
             return (
               '<div class="isc-ln">' +
@@ -6380,7 +6493,7 @@
     var shown = state.ai.more ? users : users.slice(0, AI_USE_PAGE);
     return html +
       '<div class="detail-section">' +
-        '<div class="detail-sec-title">쓰는 스크립트 ' + users.length + '</div>' +
+        '<div class="detail-sec-title">쓰는 스크립트 ' + users.length.toLocaleString() + '</div>' +
         '<div class="trg-card">' +
           shown.map(function (k) {
             var s = state.aiScripts[k];
@@ -6413,6 +6526,7 @@
     var prev = st.length > 1 ? aiScreenName(st[st.length - 2]) : '';
     return (
       '<aside class="trg-aside ai-aside" aria-label="' + esc(aiScreenName(top)) + '">' +
+        DETAIL_RESIZER_HTML +
         '<div class="trg-aside-head">' +
           '<div class="trg-aside-title">' +
             (prev ? '<button type="button" class="u-modal-back" data-ai-back>‹ ' + esc(prev) + '</button>' : '') +
@@ -6456,6 +6570,7 @@
     if (old) old.remove();
     if (html) split.insertAdjacentHTML('beforeend', html);
     split.classList.toggle('has-detail', Boolean(html));
+    syncSectionDetailOverlay();
     var first = state.ai.stack[0];
     var marks = split.querySelectorAll('tr[data-ai-script], tr[data-ai-opl]');
     for (var k = 0; k < marks.length; k++) {
@@ -7020,7 +7135,7 @@
     var shown = state.isc.more ? uses : uses.slice(0, ISC_USE_PAGE);
     return html +
       '<div class="detail-section">' +
-        '<div class="detail-sec-title">쓰는 스크립트 ' + uses.length + '</div>' +
+        '<div class="detail-sec-title">쓰는 스크립트 ' + uses.length.toLocaleString() + '</div>' +
         '<div class="trg-card">' +
           shown.map(function (u) {
             return (
@@ -7057,6 +7172,7 @@
     var prev = st.length > 1 ? iscScreenName(st[st.length - 2]) : '';
     return (
       '<aside class="trg-aside isc-aside" aria-label="' + esc(iscScreenName(top)) + '">' +
+        DETAIL_RESIZER_HTML +
         '<div class="trg-aside-head">' +
           '<div class="trg-aside-title">' +
             (prev ? '<button type="button" class="u-modal-back" data-isc-back>‹ ' + esc(prev) + '</button>' : '') +
@@ -7100,6 +7216,7 @@
     if (old) old.remove();
     if (html) split.insertAdjacentHTML('beforeend', html);
     split.classList.toggle('has-detail', Boolean(html));
+    syncSectionDetailOverlay();
     var first = state.isc.stack[0];
     var marks = split.querySelectorAll('tr[data-isc-script], tr[data-isc-opl]');
     for (var k = 0; k < marks.length; k++) {
@@ -7682,11 +7799,11 @@
     }
 
     var primaryHtml = row._primary
-      ? '<span class="name-primary">' + esc(row._primary) + '</span>'
+      ? '<span class="name-primary" title="' + esc(row._primary) + '">' + esc(row._primary) + '</span>'
       : '<span class="name-primary name-empty">(' + esc(KIND_SHORT[row.k] || '이름 없음') + ')</span>';
 
     var secondaryHtml = row._secondary
-      ? '<span class="name-secondary">' + esc(row._secondary) + '</span>'
+      ? '<span class="name-secondary" title="' + esc(row._secondary) + '">' + esc(row._secondary) + '</span>'
       : '';
 
     var ptrHtml = renderPtrPill(row.ptr);
@@ -8291,6 +8408,7 @@
     var hasInit = Boolean(row.init);
     var pairSizeAndInit = Boolean(hasInit && sizeStr.length <= 18);
     var pairSizeAndGroup = Boolean(!hasInit && row.g && !row.sg && !row.dat && sizeStr.length <= 16);
+    var pairInitAndGroup = Boolean(!pairSizeAndInit && hasInit && row.g && !row.dat && !row.sg);
 
     kv.push(
       '<div class="kv-card' + ((pairSizeAndInit || pairSizeAndGroup) ? '' : ' kv-wide') + '">' +
@@ -8301,7 +8419,7 @@
 
     if (hasInit) {
       kv.push(
-        '<div class="kv-card' + (pairSizeAndInit ? '' : ' kv-wide') + '">' +
+        '<div class="kv-card' + ((pairSizeAndInit || pairInitAndGroup) ? '' : ' kv-wide') + '">' +
           '<div class="kv-label">초기값</div>' +
           '<div class="kv-val mono">' +
             '<span>' + esc(row.init) + '</span>' +
@@ -8363,7 +8481,7 @@
 
     if (row.g && !row.dat && !(row.sg && !(row._nativeOffset !== null && row._nativeOffset !== row._offset))) {
       kv.push(
-        '<div class="kv-card' + (pairSizeAndGroup ? '' : ' kv-wide') + '">' +
+        '<div class="kv-card' + ((pairSizeAndGroup || pairInitAndGroup) ? '' : ' kv-wide') + '">' +
           '<div class="kv-label">분류</div>' +
           '<div class="kv-val">' +
             '<span>' + esc(row._groupName || row.g) + '</span>' +
@@ -8866,6 +8984,8 @@
     if (typeof o.onMount === 'function') {
       o.onMount(els.commonModalToolbar, els.commonModalBody);
     }
+    attachSearchClear(els.commonModalToolbar);
+    attachSearchClear(els.commonModalBody);
     var searchInput = els.commonModalToolbar.querySelector('input[type="search"]');
     if (searchInput && !isMobileLayout()) searchInput.focus();
     else if (els.commonModalClose) els.commonModalClose.focus();
@@ -9205,10 +9325,10 @@
     });
   }
 
-  /* Desktop Right Detail Panel Width Drag-Resize */
+  /* Desktop Right Detail Panel Width Drag-Resize (all PC widths >= 721px, split and overlay, all sections) */
   function clampDetailWidth(w) {
-    var maxW = Math.min(760, Math.floor(window.innerWidth * 0.55));
-    return Math.max(320, Math.min(maxW, Math.round(w)));
+    var maxW = Math.min(DETAIL_MAX_W, Math.max(DETAIL_MIN_W, window.innerWidth - 24));
+    return Math.max(DETAIL_MIN_W, Math.min(maxW, Math.round(w)));
   }
 
   function applyDetailWidth(w, persist) {
@@ -9217,45 +9337,54 @@
     if (persist) {
       try { localStorage.setItem('eud-dict-detail-w', String(clamped)); } catch (e) {}
     }
+    syncLayoutClasses();
   }
 
   function initDetailResizer() {
-    if (!els.detailResizer) return;
     var dragging = false;
+    var activeHandle = null;
+    var startX = 0;
+    var startW = DETAIL_DEFAULT_W;
 
-    els.detailResizer.addEventListener('pointerdown', function (e) {
-      if (isDetailOverlay() || e.button !== 0) return;
+    document.addEventListener('pointerdown', function (e) {
+      var handle = e.target && e.target.closest ? e.target.closest('.detail-resizer') : null;
+      if (!handle || window.innerWidth <= 720 || e.button !== 0) return;
       e.preventDefault();
       dragging = true;
+      activeHandle = handle;
+      startX = e.clientX;
+      startW = getDetailWidth();
       document.body.classList.add('detail-resizing');
-      if (els.detailResizer.setPointerCapture) {
-        try { els.detailResizer.setPointerCapture(e.pointerId); } catch (_) {}
+      if (handle.setPointerCapture) {
+        try { handle.setPointerCapture(e.pointerId); } catch (_) {}
       }
     });
 
-    els.detailResizer.addEventListener('pointermove', function (e) {
+    document.addEventListener('pointermove', function (e) {
       if (!dragging) return;
-      applyDetailWidth(window.innerWidth - e.clientX, false);
+      applyDetailWidth(startW + (startX - e.clientX), false);
     });
 
     function endDrag(e) {
       if (!dragging) return;
       dragging = false;
+      activeHandle = null;
       document.body.classList.remove('detail-resizing');
-      var finalW = clampDetailWidth(window.innerWidth - e.clientX);
+      var finalW = clampDetailWidth(startW + (startX - e.clientX));
       applyDetailWidth(finalW, true);
       if (state.navType === 'struct' && state.viewMode === 'bytemap' && state.bmColsPref === 'auto') {
         if (getByteMapCols() !== state.lastBmCols) renderByteMap();
       }
     }
 
-    els.detailResizer.addEventListener('pointerup', endDrag);
-    els.detailResizer.addEventListener('pointercancel', endDrag);
+    document.addEventListener('pointerup', endDrag);
+    document.addEventListener('pointercancel', endDrag);
 
-    els.detailResizer.addEventListener('dblclick', function (e) {
-      if (isDetailOverlay()) return;
+    document.addEventListener('dblclick', function (e) {
+      var handle = e.target && e.target.closest ? e.target.closest('.detail-resizer') : null;
+      if (!handle || window.innerWidth <= 720) return;
       e.preventDefault();
-      applyDetailWidth(396, true);
+      applyDetailWidth(DETAIL_DEFAULT_W, true);
       if (state.navType === 'struct' && state.viewMode === 'bytemap' && state.bmColsPref === 'auto') {
         if (getByteMapCols() !== state.lastBmCols) renderByteMap();
       }
@@ -9944,7 +10073,8 @@
       if (!e.target || !e.target.hasAttribute || !e.target.hasAttribute('data-trg-vfilter')) return;
       var op = state.trgOps.get(state.trg.sel);
       var arg = op ? op.args[state.trg.view] : null;
-      var box = e.target.parentNode ? e.target.parentNode.querySelector('.trg-vbody') : null;
+      var host = e.target.closest ? e.target.closest('.trg-aside-body') : e.target.parentNode;
+      var box = host ? host.querySelector('.trg-vbody') : null;
       state.trg.vq = e.target.value;
       if (arg && box) box.innerHTML = trgValuesList(arg, state.trg.vq);
     });
@@ -9955,6 +10085,20 @@
       state.sectionQuery[secId] = e.target.value;
       state.sectionLimit[secId] = MOBILE_BTNSET_PAGE;
       renderSection(getSection(secId));
+    });
+
+    document.addEventListener('click', function (e) {
+      var clearBtn = e.target && e.target.closest ? e.target.closest('[data-section-clear]') : null;
+      if (!clearBtn) return;
+      var secId = clearBtn.getAttribute('data-section-clear');
+      var refs = state.sectionPanes && state.sectionPanes[secId];
+      if (!refs || !refs.filter) return;
+      refs.filter.value = '';
+      clearBtn.hidden = true;
+      state.sectionQuery[secId] = '';
+      state.sectionLimit[secId] = MOBILE_BTNSET_PAGE;
+      renderSection(getSection(secId));
+      refs.filter.focus();
     });
 
     document.addEventListener('click', function (e) {
@@ -10264,6 +10408,11 @@
           return;
         }
         var secRefs = state.sectionPanes && state.sectionPanes[state.section];
+        if (e.key === '[' && !inInput && !e.ctrlKey && !e.metaKey && !e.altKey && window.innerWidth >= 860 && secRefs && secRefs.side) {
+          e.preventDefault();
+          setDesktopSidebarCollapsed(!document.body.classList.contains('sidebar-collapsed'));
+          return;
+        }
         if (e.key === '/' && !inInput && !e.ctrlKey && !e.metaKey && !e.altKey && secRefs && secRefs.filter) {
           e.preventDefault();
           secRefs.filter.focus();
@@ -10352,10 +10501,6 @@
       }
       positionLegendPopover();
       updateStickyOffsets();
-      if (!isDetailOverlay()) {
-        var curDw = parseInt(getComputedStyle(document.documentElement).getPropertyValue('--detail-w'), 10);
-        if (Number.isFinite(curDw)) applyDetailWidth(curDw, false);
-      }
       if (state.navType === 'struct' && state.viewMode === 'bytemap') {
         if (getByteMapCols() !== state.lastBmCols) {
           renderByteMap();

@@ -15,7 +15,8 @@
         }
         var dw = parseInt(localStorage.getItem('eud-dict-detail-w'), 10);
         if (dw >= 320 && dw <= 760) {
-          document.documentElement.style.setProperty('--detail-w', dw + 'px');
+          var clampedDw = Math.max(360, Math.min(720, dw));
+          document.documentElement.style.setProperty('--detail-w', clampedDw + 'px');
         }
       } catch (e) {}
     })();
@@ -344,9 +345,17 @@
           <span>목록</span>
         </button>
         <div id="detail-mobile-pager" class="detail-mobile-pager mobile-only">
-          <button type="button" id="detail-m-prev" class="detail-pager-btn" aria-label="이전 행">◀</button>
+          <button type="button" id="detail-m-prev" class="detail-pager-btn" aria-label="이전 행">
+            <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+              <path d="M10 3.5L5.5 8 10 12.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+            </svg>
+          </button>
           <span id="detail-m-pos" class="detail-pager-pos mono"></span>
-          <button type="button" id="detail-m-next" class="detail-pager-btn" aria-label="다음 행">▶</button>
+          <button type="button" id="detail-m-next" class="detail-pager-btn" aria-label="다음 행">
+            <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+              <path d="M6 3.5L10.5 8 6 12.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+            </svg>
+          </button>
         </div>
         <button type="button" id="detail-close" class="icon-btn desktop-detail-close" title="닫기 (Esc)" aria-label="상세 패널 닫기">
           <svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
