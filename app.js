@@ -1,0 +1,10324 @@
+(function () {
+  'use strict';
+
+  var DEATHS_BASE = 0x58A364;
+  var BATCH_SIZE = 150;
+  var MOBILE_BTNSET_PAGE = 20;
+  var HIDDEN_SIDEBAR_GROUPS = new Set(['units-dat', 'weapons-dat', 'art-dat', 'orders-dat']);
+
+  var PERM_META = {
+    'RW':  { cls: 'badge-perm-rw',  rank: 8, tip: '게임 값 읽기 · 쓰면 게임 반영' },
+    'RW*': { cls: 'badge-perm-rwc', rank: 7, tip: '게임 값 읽기 · 조건부 쓰기 (범위·유효값·유닛 조건 밖 무시)' },
+    'RO':  { cls: 'badge-perm-ro',  rank: 6, tip: '게임 값 읽기 전용' },
+    'RO!': { cls: 'badge-perm-rod', rank: 5, tip: '게임 값 읽기 전용 · 쓰면 크래시 또는 값 파괴' },
+    'VAR': { cls: 'badge-perm-var', rank: 4, tip: '게임과 분리된 저장 칸 · SetTo·Add·Subtract 정상' },
+    'DMY': { cls: 'badge-perm-dmy', rank: 3, tip: '실제 필드 아님 · 게임 값 안 읽힘·안 바뀜 · 마스크 없는 Add·Subtract는 준 값으로 덮어씀' },
+    'FIX': { cls: 'badge-perm-fix', rank: 2, tip: '게임 미연결 · 고정값만 읽힘 (쓰기 무시)' },
+    'N/A': { cls: 'badge-perm-na',  rank: 1, tip: 'SC:R 미지원 (접근 불가 · EUD 오류)' }
+  };
+
+  var PERM_FILTER_LABEL = {
+    'RW':  'RW (자유 쓰기)',
+    'RW*': 'RW* (조건부 쓰기)',
+    'RO':  'RO (읽기 전용)',
+    'VAR': 'VAR (변수 저장 가능)',
+    'DMY': 'DMY (실제 필드 아님)',
+    'FIX': 'FIX (고정값)',
+    'N/A': 'N/A (미지원)'
+  };
+
+  // Sections: PC header tabs, the mobile section sheet and the URL hash (= id) all come from this list.
+  // Adding a section = one entry here + its render function.
+  //   label: tab / sheet name · summary(): the sheet's one line under the name
+  //   items(): all entries · match(pq, own): entries hit by a parsed query (own = the section's own filter box)
+  //   render(list, pq): body HTML · barExtra(): optional HTML at the right of the filter bar
+  //   narrow(list): optional extra cut applied after the filter · noPaging: no mobile 'more' paging
+  //   ownFilterOnly: only the section's own filter box looks at it (the dictionary search never counts it)
+  //   'dict' is the address dictionary itself; with one section the tab row is not drawn.
+  //   Button sets / button functions open from the 0x515BE8 row detail (openButtonsModal),
+  //   the 18 unit-info functions from the 0x5193A0 row detail (openUnitInfoModal).
+  var SECTIONS = [
+    { id: 'dict', label: 'EUD Dictionary', summary: dictSectionSummary },
+    { id: 'triggers', label: 'Triggers', summary: trgSectionSummary, items: trgItems, match: trgMatch, render: trgRender, barExtra: trgBarExtra, sidebar: trgSidebar, noPaging: true, ownFilterOnly: true, filterLabel: '필터' },
+    { id: 'dat', label: 'DAT', summary: datSectionSummary, items: datItems, match: datMatch, render: datRender, afterRender: datAfterRender, barExtra: datBarExtra, sidebar: datSidebar, noPaging: true, ownFilterOnly: true, filterLabel: '필터' },
+    { id: 'chk', label: 'CHK', summary: chkSectionSummary, items: chkItems, match: chkMatch, render: chkRender, noPaging: true, ownFilterOnly: true, filterLabel: '필터' },
+    { id: 'tbl', label: 'TBL', summary: tblSectionSummary, items: tblItems, match: tblMatch, render: tblRender, afterRender: tblAfterRender, noPaging: true, ownFilterOnly: true, filterLabel: '필터' },
+    { id: 'iscript', label: 'Iscript', summary: iscSectionSummary, items: iscItems, match: iscMatch, render: iscRender, barExtra: iscBarExtra, sidebar: iscSidebar, noPaging: true, ownFilterOnly: true, filterLabel: '필터' },
+    { id: 'ai', label: 'AI Script', summary: aiSectionSummary, items: aiItems, match: aiMatch, render: aiRender, barExtra: aiBarExtra, sidebar: aiSidebar, noPaging: true, ownFilterOnly: true, filterLabel: '필터' },
+    { id: 'download', label: 'Download', summary: dlSectionSummary, items: dlItems, render: dlRender, noPaging: true }
+  ];
+
+  // DAT section: list batches like the dictionary table (long tables such as images 999 stay light)
+  var DAT_BATCH = 150;
+
+  // Triggers section: kinds, compact layout width
+  var TRG_KIND_LABEL = { cond: '조건', act: '액션' };
+  var TRG_COMPACT_MAX = 720;
+  var TRG_VALUES_FILTER_MIN = 20;  // value lists longer than this get one filter box (units, AI scripts)
+
+  var CUNIT_UNION_GROUPS = [
+    { id: 'all',      label: '전체' },
+    { id: 'building', label: '건물' },
+    { id: 'worker',   label: '일꾼' },
+    { id: 'resource', label: '자원' },
+    { id: 'carrier',  label: '캐리어·리버' },
+    { id: 'child',    label: '스캐럽·인터셉터' },
+    { id: 'special',  label: '특수' }
+  ];
+
+  var CUNIT_UNION_ROWS = [
+    {
+      off: 0xC0, end: 0xC4, sizeLabel: '4B (+0xC0~+0xC3)',
+      rowIds: ['cunit-c0', 'cunit-c1'],
+      cols: {
+        building: 'Addon (CUnit*) — 애드온 건물 포인터',
+        worker:   'Powerup Unit (CUnit*) — 운반 파워업 포인터',
+        resource: '',
+        carrier:  'In Hangar (CUnit*) — 격납고 내 첫 유닛 포인터',
+        child:    'Parent Unit (CUnit*) — 부모 캐리어·리버 포인터',
+        special:  '벌처: Spider Mines (1B, +0xC0) · 비콘: Unknown +00 (4B)'
+      }
+    },
+    {
+      off: 0xC4, end: 0xC6, sizeLabel: '2B (+0xC4~+0xC5)',
+      rowIds: ['cunit-c4'],
+      cols: {
+        building: 'Addon Building Type (2B) — 건설 중 애드온 유닛 ID',
+        worker:   'Target Resource Coord (4B, +0xC4~+0xC7) — 목표 자원 X/Y',
+        resource: '',
+        carrier:  'Out Hangar (CUnit*, 4B, +0xC4~+0xC7) — 출격 중 첫 유닛',
+        child:    'Previous (CUnit*, 4B, +0xC4~+0xC7) — 이전 형제 포인터',
+        special:  '비콘: Unknown +04 (4B, +0xC4~+0xC7)'
+      }
+    },
+    {
+      off: 0xC6, end: 0xC8, sizeLabel: '2B (+0xC6~+0xC7)',
+      rowIds: ['cunit-c6'],
+      cols: {
+        building: 'Upgrade/Research Time (2B) — 업그레이드·연구 남은 시간',
+        worker:   '↳ +0xC4 Target Resource Coord (Y)',
+        resource: '',
+        carrier:  '↳ +0xC4 Out Hangar (상위 2B)',
+        child:    '↳ +0xC4 Previous (상위 2B)',
+        special:  '↳ +0xC4 비콘 Unknown +04 (상위 2B)'
+      }
+    },
+    {
+      off: 0xC8, end: 0xC9, sizeLabel: '1B (+0xC8)',
+      rowIds: ['cunit-c8'],
+      cols: {
+        building: 'Tech Type (1B) — 연구 중 기술 ID',
+        worker:   'Target Resource Unit (CUnit*, 4B, +0xC8~+0xCB) — 목표 자원',
+        resource: '',
+        carrier:  'In Hangar Count (1B) — 격납고 내 유닛 수',
+        child:    'Next (CUnit*, 4B, +0xC8~+0xCB) — 다음 형제 포인터',
+        special:  '비콘: Flag Spawn Frame (4B, +0xC8~+0xCB)'
+      }
+    },
+    {
+      off: 0xC9, end: 0xCA, sizeLabel: '1B (+0xC9)',
+      rowIds: ['cunit-c9'],
+      cols: {
+        building: 'Upgrade Type (1B) — 진행 중 업그레이드 ID',
+        worker:   '↳ +0xC8 Target Resource Unit (2nd B)',
+        resource: '',
+        carrier:  'Out Hangar Count (1B) — 출격 중 유닛 수',
+        child:    '↳ +0xC8 Next (2nd B)',
+        special:  '↳ +0xC8 비콘 Flag Spawn Frame (2nd B)'
+      }
+    },
+    {
+      off: 0xCA, end: 0xCB, sizeLabel: '1B (+0xCA)',
+      rowIds: ['cunit-ca'],
+      cols: {
+        building: 'Larva Spawn Timer (1B) — 해처리 라바 생성 타이머',
+        worker:   '↳ +0xC8 Target Resource Unit (3rd B)',
+        resource: '',
+        carrier:  '',
+        child:    '↳ +0xC8 Next (3rd B)',
+        special:  '↳ +0xC8 비콘 Flag Spawn Frame (3rd B)'
+      }
+    },
+    {
+      off: 0xCB, end: 0xCC, sizeLabel: '1B (+0xCB)',
+      rowIds: ['cunit-cb'],
+      cols: {
+        building: 'Landing Timer (1B) — 건물 착륙 타이머',
+        worker:   '↳ +0xC8 Target Resource Unit (4th B)',
+        resource: '',
+        carrier:  '',
+        child:    '↳ +0xC8 Next (4th B)',
+        special:  '↳ +0xC8 비콘 Flag Spawn Frame (4th B)'
+      }
+    },
+    {
+      off: 0xCC, end: 0xCD, sizeLabel: '1B (+0xCC)',
+      rowIds: ['cunit-cc'],
+      cols: {
+        building: 'Creep Timer (1B) — 점막 확장 타이머',
+        worker:   'Repair/Resource Timer (2B, +0xCC~+0xCD) — 수리·채취 타이머',
+        resource: '',
+        carrier:  '',
+        child:    'In Hangar (1B) — 격납고 안팎 상태 (1=안)',
+        special:  ''
+      }
+    },
+    {
+      off: 0xCD, end: 0xCE, sizeLabel: '1B (+0xCD)',
+      rowIds: ['cunit-cd'],
+      cols: {
+        building: 'Upgrade Level (1B) — 진행 중 업그레이드 단계',
+        worker:   '↳ +0xCC Repair/Resource Timer (상위 1B)',
+        resource: '',
+        carrier:  '',
+        child:    '',
+        special:  ''
+      }
+    },
+    {
+      off: 0xCE, end: 0xCF, sizeLabel: '1B (+0xCE)',
+      rowIds: ['cunit-ce'],
+      cols: {
+        building: '',
+        worker:   'Is Carrying Something (1B) — 자원 운반 여부',
+        resource: '',
+        carrier:  '',
+        child:    '',
+        special:  ''
+      }
+    },
+    {
+      off: 0xCF, end: 0xD0, sizeLabel: '1B (+0xCF)',
+      rowIds: ['cunit-cf'],
+      cols: {
+        building: '',
+        worker:   'Resource Carry Count (1B) — 운반 중인 자원량',
+        resource: '',
+        carrier:  '',
+        child:    '',
+        special:  ''
+      }
+    },
+    {
+      off: 0xD0, end: 0xD2, sizeLabel: '2B (+0xD0~+0xD1)',
+      rowIds: ['cunit-d0'],
+      cols: {
+        building: '파일런: Power Overlay (CSprite*, 4B) · 나이더스: Exit (CUnit*, 4B) · 사일로: Attached Nuke (CUnit*, 4B) · 해처리: Harvest Value (4B)',
+        worker:   'Harvest Target Unit (CUnit*, 4B, +0xD0~+0xD3) — 채취 대상 자원',
+        resource: 'Resource Count (2B) — 남은 자원량 (0~65535)',
+        carrier:  '',
+        child:    '',
+        special:  '고스트: Nuke Dot (CSprite*, 4B) · 파워업: Origin Coord (4B)'
+      }
+    },
+    {
+      off: 0xD2, end: 0xD3, sizeLabel: '1B (+0xD2)',
+      rowIds: ['cunit-d2'],
+      cols: {
+        building: '↳ +0xD0 포인터/값 (3rd B)',
+        worker:   '↳ +0xD0 Harvest Target Unit (3rd B)',
+        resource: 'Resource IScript (1B) — 잔량 단계 외형',
+        carrier:  '',
+        child:    '',
+        special:  '↳ +0xD0 고스트/파워업 (3rd B)'
+      }
+    },
+    {
+      off: 0xD3, end: 0xD4, sizeLabel: '1B (+0xD3)',
+      rowIds: ['cunit-d3'],
+      cols: {
+        building: '↳ +0xD0 포인터/값 (4th B)',
+        worker:   '↳ +0xD0 Harvest Target Unit (4th B)',
+        resource: 'Gatherer Queue Count (1B) — 채취 대기 일꾼 수',
+        carrier:  '',
+        child:    '',
+        special:  '↳ +0xD0 고스트/파워업 (4th B)'
+      }
+    },
+    {
+      off: 0xD4, end: 0xD8, sizeLabel: '4B (+0xD4~+0xD7)',
+      rowIds: ['cunit-d4', 'cunit-d5'],
+      cols: {
+        building: '사일로: Ready (1B, +0xD4) — 핵 준비 완료 여부',
+        worker:   'Previous Harvest Unit (CUnit*) — 이전 채취 일꾼 포인터',
+        resource: 'Next Gatherer (CUnit*) — 다음 채취 일꾼 포인터',
+        carrier:  '',
+        child:    '',
+        special:  ''
+      }
+    },
+    {
+      off: 0xD8, end: 0xDC, sizeLabel: '4B (+0xD8~+0xDB)',
+      rowIds: ['cunit-d8', 'cunit-d9', 'cunit-da'],
+      cols: {
+        building: '',
+        worker:   'Next Harvest Unit (CUnit*) — 다음 채취 일꾼 포인터',
+        resource: 'Resource Group (1B, +0xD8) · Belongs to AI (1B, +0xD9)',
+        carrier:  '',
+        child:    '',
+        special:  ''
+      }
+    }
+  ];
+
+  var PROBE_META = {
+    'clean-zero': { label: '변수 저장용 (초기값 0)', cls: 'probe-clean' },
+    'zero-rw': { label: '읽기·쓰기 확인 (초기값 0)', cls: 'probe-clean' },
+    'nonzero-rw': { label: '읽기·쓰기 확인 (초기값 있음)', cls: 'probe-rw' },
+    'visual-rwe': { label: '게임 효과 확인', cls: 'probe-visual' },
+    'read-prev-we': { label: '읽기·쓰기·효과 확인', cls: 'probe-clean' },
+    'readonly': { label: '읽기 전용 (쓰기 무시)', cls: 'probe-ro' },
+    'engine-live': { label: '엔진 자동 덮어쓰기 (매 프레임)', cls: 'probe-live' },
+    'union-guard': { label: '유닛 종류별 공용 칸 (실기 확인)', cls: 'probe-live' },
+    'quirk-clear': { label: '어떤 쓰기든(마스크 0·Add 0 포함) +0x10~+0x13 4B가 0이 됨 (복원 불가)', cls: 'probe-quirk' },
+    'crash-write': { label: '쓰기 금지 (게임 크래시)', cls: 'probe-danger' }
+  };
+
+  // DMY cells are not storage: show the plain round-trip label instead of the storage label
+  function probeMetaFor(probe, perm) {
+    var key = (probe.cls === 'clean-zero' && perm === 'DMY') ? 'zero-rw' : probe.cls;
+    return PROBE_META[key] || null;
+  }
+
+  var KIND_LABEL = {
+    'named': '기본',
+    'eud-internal': '가상·더미',
+    'undefined': '빈 공간',
+    'unknown': '용도 미상',
+    'unsupported': 'SC:R 미지원',
+    'legacy-unsupported': 'SC:R 미지원 (EUDDB 전용)'
+  };
+
+  var KIND_SHORT = {
+    'named': '기본',
+    'eud-internal': '가상·더미',
+    'undefined': '빈 공간',
+    'unknown': '미상',
+    'unsupported': '미지원',
+    'legacy-unsupported': 'SC:R 미지원'
+  };
+
+  var CAT_LABEL = {
+    'game': '기본',
+    'non-engine': '가상·더미',
+    'undefined': '빈 공간',
+    'unsupported': 'SC:R 미지원'
+  };
+
+  var EUDDB_LABEL = {
+    'both': '둘 다 있음',
+    'scr-only': 'EUDDB 없음',
+    'euddb-only': 'SC:R 미지원 (EUDDB 전용)',
+    'upgraded': 'EUDDB 교정'
+  };
+
+  var PTR_FILTER_LABEL = {
+    'any': '포인터',
+    'object': '객체 (→구조체)',
+    'data': '데이터 (ptr)',
+    'dyn': '동적 힙'
+  };
+
+  var SYNC_FILTER_LABEL = {
+    'local': '로컬 (PC별 다름)',
+    'same': '공통 (확인됨)'
+  };
+
+  var PTR_KIND_LABEL = {
+    'object': '객체 포인터',
+    'data': '데이터 포인터'
+  };
+
+  var SORT_CYCLE = [
+    { key: 'addr', dir: 'asc', label: '주소 ▲' },
+    { key: 'addr', dir: 'desc', label: '주소 ▼' },
+    { key: 'size', dir: 'desc', label: '크기 ▼' },
+    { key: 'name', dir: 'asc', label: '이름 ▲' },
+    { key: 'perm', dir: 'desc', label: '권한 ▼' },
+    { key: 'v', dir: 'desc', label: 'V ▼' }
+  ];
+
+  var state = {
+    data: null,
+    isFull: false,
+    rows: [],
+    rowById: new Map(),
+    groupMap: new Map(),
+    structMap: new Map(),
+    structLowerMap: new Map(),
+    datMap: new Map(),
+    datList: [],
+    buttonSets: [],
+    fnWhitelist: { buttonFuncs: [], unitInfoFuncs: [] },
+    fnWhitelistMap: new Map(),
+    fnList: [],            // 127 button functions (fnInfo.button)
+    fnByAddr: new Map(),
+    fnUses: new Map(),     // function address -> [{ bs, btn }]
+    unitInfoFns: [],       // 18 unit-info functions (fnInfo.unitInfo)
+    buttonSetById: new Map(),
+
+    navType: 'all', // 'all' | 'struct' | 'dat' | 'group'
+    navId: '',
+    viewMode: 'table', // 'table' | 'bytemap'
+    bmColsPref: 'auto', // 'auto' | 8 | 16
+    lastBmCols: 16,
+
+    // Orthogonal Filter Model
+    cats: new Set(['game']), // empty Set = all 4 categories
+    perms: new Set(),        // 'RW' | 'RW*' | 'RO' | 'VAR' | 'FIX' | 'N/A' (multi-select OR)
+    storageOnly: false,      // row.cleanZero
+    cautionOnly: false,      // warn | RO! | probe caution
+    effectOnly: false,       // v includes 'e' (full edition only)
+    dynOnly: false,          // probe.dyn === true (full edition only)
+    unverifiedOnly: false,   // internal.unverified.length > 0 (full edition only)
+    ptrFilter: 'all',        // 'all' | 'any' | 'object' | 'data' | 'dyn'
+    minSize: 0,              // 0 | 4 | 64 | 256 | 1024
+    syncFilter: 'all',       // 'all' | 'local' | 'same'
+    euddbFilter: 'all',      // 'all' | 'both' | 'scr-only' | 'upgraded' | 'euddb-only' (full edition only)
+    autoSortForStorage: false,
+    autoExpandedCatsForStorage: false,
+
+    query: '',
+    modalDraft: null,
+    commonModalOnClose: null,
+    commonModalOnBack: null,
+    btnModal: null,        // button modal: { stack: [screen], tab: 'sets' | 'fns', query, fnUse, listScroll }
+
+    sortKey: 'addr',
+    sortDir: 'asc',
+
+    filteredRows: [],
+    hitMetaMap: new Map(),
+    akaMatchMap: new Map(),
+    sectionHits: {},       // section id -> match count for the dictionary search query
+    parsedQuery: { type: 'empty' },
+    bannerInfo: null, // { kind: 'outside' | 'extra-cats', count: number }
+    renderedCount: 0,
+
+    selectedId: null,
+    focusedId: null,
+    detailJumpCount: 0,
+    mobileCtxOpen: false,
+    section: 'dict',
+    sectionQuery: {},      // section id -> own filter text
+    sectionLimit: {},      // section id -> mobile page size
+    // Triggers: 'cond' | 'act' | 'layout', selected 'kind:code' (PC detail panel), panel view (-1 detail,
+    // else the argument whose value list it shows) + that list's filter, the op shown in the mobile sheet
+    trg: { mode: 'cond', sel: '', view: -1, vq: '', sheetOp: '', sheetArg: -1 },
+    trgOps: new Map(),     // 'kind:code' -> condition / action
+    trgLayoutRows: [],     // record fields of both kinds (the 구조 view)
+    trgValues: {},         // value tables by kind (triggers.values): { label, items: [[v, name] | [lo, hi, name]] }
+    // DAT: chosen table, detail stack ([{ t, i }], first = the list's selected row), rendered list state
+    dat: { table: 'units', stack: [], list: [], shown: 0, compact: false },
+    datTables: new Map(),  // table id -> dat table (names, cols, groups, summary)
+    datLists: {},          // value-name lists by file (icons, drawing functions, remappings)
+    // TBL: selected string number (0 = none; PC panel / phone sheet), rendered list state
+    tbl: { sel: 0, list: [], shown: 0, compact: false },
+    // CHK: selected section id ('' = none; PC panel / phone sheet), list form drawn last
+    chk: { sel: '', compact: false },
+    // Iscript: list toggle, detail stack ([{ k: 'script' | 'anim' | 'at' | 'op', s, a, o, op }]), 쓰는 스크립트 opened in full
+    isc: { mode: 'scripts', stack: [], compact: false, more: false },
+    // AI Script: list toggle, detail stack ([{ k: 'script' | 'at' | 'op', i, o, op }]), long lists opened in full
+    ai: { mode: 'scripts', stack: [], compact: false, more: false },
+    aiData: {}, aiOps: [], aiScripts: [], aiByCode: {}, aiCode: [],
+    iscData: {}, iscOps: [], iscScripts: [], iscById: new Map(), iscCode: new Map(), iscBands: {}, iscUse: null,
+    chkSections: [],       // chk_text.txt sections in file order: { id, group, desc, size, skip, fields, read }
+    tblItems: [],          // stat_txt strings: { n, key, en (raw English), enD (screen text) }
+    tblUses: new Map(),    // string number -> DAT items using it [{ t, i, col }]
+    unitNames: new Map(),  // unit ID -> editor name (from triggers.values.unit)
+
+    overlayStack: [],
+    scrollLocked: false,
+    savedScrollY: 0,
+    wasMobile: window.innerWidth < 640
+  };
+
+  var els = {};
+  var observer = null;
+  var stickyObserver = null;
+  var toastTimer = null;
+  var searchTimer = null;
+
+  function $(id) {
+    return document.getElementById(id);
+  }
+
+  function esc(str) {
+    if (str === null || str === undefined) return '';
+    return String(str)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+  }
+
+  /* v3.16 English screen. One way to change text: tr(Korean text[, values]) = the English text from en.json when English
+     is on and the text is there, else the Korean text as it is. A text that carries values is looked up by its template
+     ('{n}건' style keys in TR_TEMPLATES; the English side uses the same {names}). en.json holds one table per section and
+     the common table (ui): a drawn text is looked up in its own section's table (the section pane it sits in, else the
+     section open now, so a modal follows the section that opened it), then the common table, then the other sections.
+     An element marked data-tr-tpl (e.g. the Triggers detail tag 조건 {n}) is changed as a whole. English is fetched once when chosen
+     (Korean readers never fetch en.json); everything drawn is passed through tr: text nodes and the placeholder / title /
+     aria-label attributes, once on switching and then for every node the page adds (MutationObserver). Each changed node
+     keeps its Korean text, so switching back restores it. Korean name lines next to an English name are hidden by CSS
+     (html[lang="en"]). Full-edition-only text is not carried over yet. */
+  var TR_TEMPLATES = [
+    '셋 #{n} · 버튼[{b}]{o}', '객체 포인터 ({s})', '{a}B(실제 {b}B)×{n}', 'iscript {n} · 동작 {s}', '명령 0x{h} · {f}', '동작 {a} · 이미지 {b}', '· 버튼 {n}', '{h} · 묶음 {a} · 버튼 {b}', '{h} · {u} · 버튼 {n}', '{h} · 버튼 {n}', '현재 필터 밖에서 {n}건 일치', '가상·더미·미지원 항목 {n}건 추가 일치', '미등록/빈 구간 ({n}B)', '{o} (실제 {q})', '엔진 실제 추가 필드 (논리 {n}B 범위 밖)', '(엔진 실제 {o})', 'dict.json 불러오기 실패 ({e}). 로컬 웹 서버에서 열기 필요', '{n}줄', '값 {n}개', '{d} · 항목 {n}개', '팔레트 {n}개', '{a}B × {n}개 (간격 {b}B)', '{s} 구조체 미리보기',
+    '{n}개 (순수 {b}B)', '{n}B · 4B 정렬 틈 포함', '{n}개 (간격 {b}B)', '{n}개 (총 {b}B)', '{a}B × {n}개 (총 {b}B)',
+    '전체 {a}건 중 현재 표시 {b}건', '전체 {n}건', '{n}건', '{n}건 표시', '전체 {a}건 중 {b}건 표시', '일치 {n}건', '일치 {n}건 적용',
+    '구조체 ({n})', 'DAT 표 ({n})', '분류 ({n})', '{n}개 필드', '{n}개 항목', '주소 {n} · 구조체 · DAT 표',
+    '주소 {n}', '조건 {n}', '액션 {n}', '조건 {a} · 액션 {b}', '표 {n}', '구역 {n}', '문자열 {n}', '스크립트 {n}', '스크립트 {a} · 명령 {b}',
+    'JSON {n}개 · {s}', '명령 {n}', '인자 {n}', '쓰는 스크립트 {n}', '더 보기 (+{n}건)', '{n}건 더', '연관 주소 ({n})', '공용체 · 별칭 ({n})',
+    '셋 #{n} · 버튼[{b}]', '{s} 외', '유닛 {n}', '복사됨: {s}', 'stat_txt {n}', 'Fastest {n}초', '인구 {n}', '{n}칸', '{n} px/프레임'
+  ];
+  var I18N = { lang: 'ko', en: null, loading: false, maps: {}, re: {}, busy: false };
+  var TR_SECTIONS = ['orders', 'buttons', 'tags', 'topics', 'dict', 'triggers', 'dat', 'chk', 'tbl', 'iscript', 'ai', 'download'];
+  var TR_ATTRS = ['placeholder', 'title', 'aria-label'];
+  var HANGUL = /[가-힣]/;
+
+  // The section a node is drawn in: its section pane, else the section open now (body data-section)
+  function trSection(el) {
+    // an element may name its own table (data-tr-sec, e.g. the op tags' words), else its section pane / the open section
+    var host = el && el.closest ? el.closest('[data-tr-sec], [data-section]') : null;
+    if (host && host.hasAttribute('data-tr-sec')) return host.getAttribute('data-tr-sec');
+    return (host || document.body).getAttribute('data-section') || 'dict';
+  }
+
+  function trMap(sec) {
+    if (!I18N.en) return null;
+    if (!I18N.maps[sec]) {
+      var m = {};
+      for (var i = 0; i < TR_SECTIONS.length; i++) {
+        if (TR_SECTIONS[i] !== sec) Object.assign(m, I18N.en[TR_SECTIONS[i]] || {});
+      }
+      Object.assign(m, I18N.en.ui || {}, I18N.en[sec] || {});
+      I18N.maps[sec] = m;
+    }
+    return I18N.maps[sec];
+  }
+
+  function tr(ko, vals, sec) {
+    var s = ko;
+    var map = I18N.lang === 'en' ? trMap(sec || trSection(null)) : null;
+    if (map && Object.prototype.hasOwnProperty.call(map, ko) && map[ko] !== '') s = map[ko];
+    if (vals) s = String(s).replace(/\{(\w+)\}/g, function (m, k) { return Object.prototype.hasOwnProperty.call(vals, k) ? vals[k] : m; });
+    return s;
+  }
+
+  // A whole drawn text: the exact text, or a template with its values (only templates that have English)
+  function trText(t, sec) {
+    var map = trMap(sec);
+    if (!map || !HANGUL.test(t)) return t;
+    // an empty English text in the section's own table (or ui) means: known here, not written yet -> stays Korean
+    if (Object.prototype.hasOwnProperty.call(map, t)) return map[t] === '' ? t : map[t];
+    if (sec === 'buttons') {
+      var own = trOwner(t, map);
+      if (own !== null) return own;
+    }
+    var res = compileTemplates(sec);
+    for (var i = 0; i < res.length; i++) {
+      var m = res[i].re.exec(t);
+      if (m) {
+        var vals = {};
+        for (var k = 0; k < res[i].names.length; k++) vals[res[i].names[k]] = m[k + 1];
+        return tr(res[i].key, vals, sec);
+      }
+    }
+    return t;
+  }
+
+  // A button set name (data-tr-sec="buttons"): 'English (한글)' -> the English name, '<base> 229' -> the base's English +
+  // the number, a short name 'A 외 2종 · 공용 247' part by part ('외 {n}종' after the name); null while a part has no English
+  function trOwnerName(p, map) {
+    if (!HANGUL.test(p)) return p;
+    if (map[p]) return map[p];
+    var m = /^(.*\S) \(([^()]*)\)$/.exec(p);
+    if (m && !HANGUL.test(m[1]) && HANGUL.test(m[2])) return m[1];
+    m = /^(.*\S) (\d+)$/.exec(p);
+    if (m && map[m[1]]) return map[m[1]] + ' ' + m[2];
+    return null;
+  }
+
+  function trOwner(t, map) {
+    var pre = t.indexOf('‹ ') === 0 ? '‹ ' : '';
+    var parts = t.slice(pre.length).split(' · ');
+    var out = [];
+    for (var i = 0; i < parts.length; i++) {
+      var p = parts[i];
+      var more = '';
+      var m = /^(.*\S) 외 (\d+)종$/.exec(p);
+      if (m) {
+        if (!map["외 {n}종"]) return null;
+        p = m[1];
+        more = ' ' + map["외 {n}종"].replace('{n}', m[2]);
+      }
+      var e = trOwnerName(p, map);
+      if (e === null) return null;
+      out.push(e + more);
+    }
+    return pre + out.join(' · ');
+  }
+
+  // An element template: data-tr-tpl="조건 {n}" over 'label <span>value</span>'; the English text keeps the value element
+  // (label + one .mono value: the value element is kept; a sentence split by markup: the whole text from the template)
+  function trTemplateElement(el, sec) {
+    var key = el.getAttribute('data-tr-tpl');
+    var map = trMap(sec);
+    if (!map || !map[key] || el.__koHtml !== undefined) return;
+    var vals = el.querySelectorAll('.mono');
+    if (vals.length === 1 && key.split('{').length === 2 && key.indexOf('{n}') !== -1) {
+      var parts = String(map[key]).split('{n}');
+      el.__koHtml = el.innerHTML;
+      el.innerHTML = esc(parts[0]) + vals[0].outerHTML + esc(parts.slice(1).join('{n}'));
+      return;
+    }
+    var names = [];
+    var src = key.replace(/[.*+?^$()|[\]\\]/g, '\\$&').replace(/\\?\{(\w+)\\?\}/g, function (m, k) { names.push(k); return trPh(k); });
+    var m = new RegExp('^' + src + '$').exec(el.textContent.replace(/\s+/g, ' ').trim());
+    if (!m) return;
+    var v = {};
+    for (var i = 0; i < names.length; i++) v[names[i]] = m[i + 1];
+    el.__koHtml = el.innerHTML;
+    el.innerHTML = esc(tr(key, v, sec));
+  }
+
+  // A text drawn with links inside (data-tr-whole, its Korean text in data-ko): the English of the whole text, links redrawn
+  function trWholeElement(el, sec) {
+    var map = trMap(sec);
+    var key = el.getAttribute('data-ko');
+    if (!map || !map[key] || el.__koHtml !== undefined) return;
+    el.__koHtml = el.innerHTML;
+    el.innerHTML = el.getAttribute('data-tr-whole') === 'orders' ? datOrderLinks(map[key]) : esc(map[key]);
+  }
+
+  function trNode(root) {
+    if (I18N.lang !== 'en' || !I18N.en || !root) return;
+    I18N.busy = true;
+    var w = document.createTreeWalker(root, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT);
+    var n = root;
+    do {
+      if (n.nodeType === 3) {
+        var raw = n.nodeValue;
+        var t = raw.trim();
+        // data-tr-skip: a text kept as written on both screens (the 한국어 language choice)
+        if (t && HANGUL.test(t) && !(n.parentElement && n.parentElement.closest('[data-tr-skip]'))) {
+          var en = trText(t, trSection(n.parentElement));
+          if (en !== t) {
+            if (n.__ko === undefined) n.__ko = raw;
+            n.nodeValue = raw.replace(t, en);
+            n.__en = n.nodeValue;
+          }
+        }
+      } else if (n.nodeType === 1) {
+        if (n.hasAttribute('data-tr-tpl')) trTemplateElement(n, trSection(n));
+        if (n.hasAttribute('data-tr-whole')) trWholeElement(n, trSection(n));
+        for (var a = 0; a < TR_ATTRS.length; a++) {
+          var v = n.getAttribute(TR_ATTRS[a]);
+          if (v && HANGUL.test(v)) {
+            var ev = trText(v.trim(), trSection(n));
+            if (ev !== v.trim()) {
+              if (!n.__koAttr) n.__koAttr = {};
+              if (n.__koAttr[TR_ATTRS[a]] === undefined) n.__koAttr[TR_ATTRS[a]] = v;
+              n.setAttribute(TR_ATTRS[a], ev);
+              if (!n.__enAttr) n.__enAttr = {};
+              n.__enAttr[TR_ATTRS[a]] = ev;
+            }
+          }
+        }
+      }
+    } while ((n = w.nextNode()));
+    I18N.busy = false;
+  }
+
+  function untrNode(root) {
+    var w = document.createTreeWalker(root, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT);
+    var n = root;
+    do {
+      if (n.nodeType === 3 && n.__ko !== undefined) {
+        n.nodeValue = n.__ko;
+        n.__ko = undefined;
+        n.__en = undefined;
+      } else if (n.nodeType === 1 && n.__koHtml !== undefined) {
+        n.innerHTML = n.__koHtml;
+        n.__koHtml = undefined;
+      } else if (n.nodeType === 1 && n.__koAttr) {
+        for (var k in n.__koAttr) n.setAttribute(k, n.__koAttr[k]);
+        n.__koAttr = null;
+        n.__enAttr = null;
+      }
+    } while ((n = w.nextNode()));
+  }
+
+  var trObserver = typeof MutationObserver === 'function' ? new MutationObserver(function (list) {
+    if (I18N.busy || I18N.lang !== 'en') return;
+    for (var i = 0; i < list.length; i++) {
+      var m = list[i];
+      if (m.type === 'childList') {
+        for (var j = 0; j < m.addedNodes.length; j++) trNode(m.addedNodes[j]);
+      } else if (m.type === 'characterData') {
+        if (m.target.__en === m.target.nodeValue) continue;  // our own change
+        m.target.__ko = undefined;
+        trNode(m.target);
+      } else {
+        var cur = m.target.getAttribute(m.attributeName);
+        if (m.target.__enAttr && m.target.__enAttr[m.attributeName] === cur) continue;  // our own change
+        if (m.target.__koAttr) m.target.__koAttr[m.attributeName] = undefined;
+        trNode(m.target);
+      }
+    }
+  }) : null;
+
+  // What a template placeholder may take: n a b a number (with , and .), h a hex number, o q an offset or nothing, else any text
+  function trPh(k) {
+    if (k === 'n' || k === 'a' || k === 'b') return '([0-9][0-9,.]*)';
+    if (k === 'h') return '((?:0x)?[0-9A-Fa-f]+)';
+    if (k === 'o' || k === 'q') return '(\\S*)';
+    return '(.+?)';
+  }
+
+  function compileTemplates(sec) {
+    if (I18N.re[sec]) return I18N.re[sec];
+    var map = trMap(sec) || {};
+    var out = [];
+    for (var i = 0; i < TR_TEMPLATES.length; i++) {
+      var key = TR_TEMPLATES[i];
+      if (!map[key]) continue;
+      var names = [];
+      var src = key.replace(/[.*+?^$()|[\]\\]/g, '\\$&').replace(/\\?\{(\w+)\\?\}/g, function (m, k) { names.push(k); return trPh(k); });
+      out.push({ key: key, names: names, re: new RegExp('^' + src + '$') });
+    }
+    I18N.re[sec] = out;
+    return out;
+  }
+
+  function syncLangButton() {
+    document.documentElement.setAttribute('lang', I18N.lang);
+    var b = document.getElementById('lang-toggle');
+    if (!b) return;
+    var halves = b.querySelectorAll('.lang-half');
+    for (var i = 0; i < halves.length; i++) {
+      var on = halves[i].getAttribute('data-lang') === I18N.lang;
+      halves[i].classList.toggle('on', on);
+    }
+    b.setAttribute('aria-pressed', I18N.lang === 'en' ? 'true' : 'false');
+  }
+
+  // First visit: the browser's first language decides (ko... = Korean, else English); a choice made with the button stays
+  function firstLang() {
+    try {
+      var saved = localStorage.getItem('eud-dict-lang');
+      if (saved === 'ko' || saved === 'en') return saved;
+    } catch (e) {}
+    var langs = (navigator.languages && navigator.languages.length) ? navigator.languages : [navigator.language || ''];
+    return String(langs[0] || '').toLowerCase().indexOf('ko') === 0 ? 'ko' : 'en';
+  }
+
+  function setLang(lang, save) {
+    if (save) {
+      try { localStorage.setItem('eud-dict-lang', lang); } catch (e) {}
+    }
+    if (lang === 'ko') {
+      I18N.lang = 'ko';
+      if (trObserver) trObserver.disconnect();
+      untrNode(document.body);
+      syncLangButton();
+      return;
+    }
+    var go = function () {
+      I18N.lang = 'en';
+      syncLangButton();
+      trNode(document.body);
+      if (trObserver) trObserver.observe(document.body, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: TR_ATTRS });
+    };
+    if (I18N.en) { go(); return; }
+    if (I18N.loading) return;
+    I18N.loading = true;
+    fetch('./en.json')
+      .then(function (res) { return res.ok ? res.json() : {}; })
+      .catch(function () { return {}; })
+      .then(function (data) {
+        I18N.loading = false;
+        I18N.en = data || {};
+        I18N.maps = {};
+        I18N.re = {};
+        if (I18N.want === 'en') go();
+      });
+  }
+
+  function initLang() {
+    var b = document.getElementById('lang-toggle');
+    if (b) {
+      b.addEventListener('click', function () {
+        I18N.want = I18N.lang === 'en' || (I18N.loading && I18N.want === 'en') ? 'ko' : 'en';
+        setLang(I18N.want, true);
+      });
+    }
+    I18N.want = firstLang();
+    syncLangButton();
+    if (I18N.want === 'en') setLang('en', false);
+  }
+
+  /* v3.17 player colors window: one common modal over the screen the reader is on (closing returns there). Three groups
+     from dict.json colors (color_text.txt + colors/*.tsv): numbers 0~21, the default color table (16 slots x 8 shades,
+     palette numbers, minimap number), the 256-color palette of a tileset (indices that differ between tilesets outlined,
+     a cell shows its number and its color in all eight tilesets). Swatches are data colors (inline); the frame uses the
+     page variables. */
+  var CLR = { tab: 'numbers', tileset: 'badlands', pick: -1 };
+
+  function clrHex(v) {
+    return ('0' + Number(v).toString(16).toUpperCase()).slice(-2);
+  }
+
+  function clrSwatch(rgb, cls) {
+    return '<span class="clr-sw' + (cls ? ' ' + cls : '') + '" style="background:#' + clrHex(rgb[0]) + clrHex(rgb[1]) + clrHex(rgb[2]) + '"></span>';
+  }
+
+  function clrRgb(rgb) {
+    return '<span class="mono">' + rgb[0] + ', ' + rgb[1] + ', ' + rgb[2] + '</span>';
+  }
+
+  function clrNotes(id) {
+    var notes = ((state.data.colors.text.notes || {})[id]) || [];
+    return notes.length ? '<div class="trg-card clr-notes">' + notes.map(function (n) { return '<p class="trg-p">' + chkText(n) + '</p>'; }).join('') + '</div>' : '';
+  }
+
+  function clrHead(id) {
+    return ((state.data.colors.text.heads || {})[id] || []).map(function (h) { return '<th>' + esc(h) + '</th>'; }).join('');
+  }
+
+  function clrBody() {
+    var c = state.data.colors;
+    var pal = c.palettes[CLR.tileset] || c.palettes[c.tilesets[0]];
+    var base = c.palettes.badlands;
+    if (CLR.tab === 'numbers') {
+      return '<table class="trg-layout-table clr-table"><thead><tr>' + clrHead('numbers') + '</tr></thead><tbody>' +
+        c.numbers.map(function (n) {
+          return '<tr><td class="mono">' + n[0] + '</td><td>' + clrSwatch(n.slice(1)) + '</td><td>' + clrRgb(n.slice(1)) + '</td></tr>';
+        }).join('') + '</tbody></table>' + clrNotes('numbers');
+    }
+    if (CLR.tab === 'slots') {
+      return '<table class="trg-layout-table clr-table"><thead><tr>' + clrHead('slots') + '</tr></thead><tbody>' +
+        c.slots.map(function (s) {
+          return '<tr><td class="mono">' + s[0] + '</td><td class="clr-shades">' +
+            s[1].map(function (ix, k) { return clrSwatch(base[ix], k === 0 ? 'clr-sw-first' : ''); }).join('') + clrSwatch(base[s[2]], 'clr-sw-mini') +
+            '</td><td class="mono clr-ix">' + s[1].join(' ') + ' · ' + s[2] + '</td></tr>';
+        }).join('') + '</tbody></table>' + clrNotes('slots');
+    }
+    var cells = '';
+    for (var i = 0; i < 256; i++) {
+      var diff = c.differing.indexOf(i) !== -1;
+      cells += '<button type="button" class="clr-cell' + (diff ? ' clr-diff' : '') + (CLR.pick === i ? ' clr-on' : '') + '" data-clr-pick="' + i + '" aria-label="' + i + '"' +
+        ' style="background:#' + clrHex(pal[i][0]) + clrHex(pal[i][1]) + clrHex(pal[i][2]) + '"></button>';
+    }
+    var info = '';
+    if (CLR.pick >= 0) {
+      info = '<div class="trg-card clr-pick"><div class="clr-pick-head mono">' + CLR.pick + ' · 0x' + clrHex(CLR.pick) + ' · ' + clrRgb(pal[CLR.pick]).replace(/<[^>]+>/g, '') + '</div>' +
+        c.tilesets.map(function (t) {
+          return '<div class="clr-pick-row">' + clrSwatch(c.palettes[t][CLR.pick]) + '<span class="mono">' + esc(t) + '</span>' + clrRgb(c.palettes[t][CLR.pick]) + '</div>';
+        }).join('') + '</div>';
+    }
+    return '<div class="clr-grid">' + cells + '</div>' + info + clrNotes('palette');
+  }
+
+  function clrToolbar() {
+    var c = state.data.colors;
+    var tabs = '<div class="segmented trg-seg clr-tabs" role="group">' + c.text.tabs.map(function (t) {
+      var on = CLR.tab === t[0];
+      return '<button type="button" class="segmented-btn' + (on ? ' active' : '') + '" data-clr-tab="' + esc(t[0]) + '" aria-pressed="' + on + '">' + esc(t[1]) + '</button>';
+    }).join('') + '</div>';
+    if (CLR.tab !== 'palette') return tabs;
+    return tabs + '<div class="segmented clr-sets" role="group">' + c.tilesets.map(function (t) {
+      var on = CLR.tileset === t;
+      return '<button type="button" class="segmented-btn' + (on ? ' active' : '') + '" data-clr-set="' + esc(t) + '" aria-pressed="' + on + '">' + esc(t) + '</button>';
+    }).join('') + '</div>';
+  }
+
+  function clrRedraw() {
+    if (!els.commonModalToolbar || els.commonModal.hidden) return;
+    els.commonModalToolbar.innerHTML = clrToolbar();
+    els.commonModalBody.innerHTML = clrBody();
+  }
+
+  function openColorsModal(tab, opener) {
+    if (!state.data || !state.data.colors) return;
+    CLR.tab = tab || 'numbers';
+    CLR.pick = -1;
+    openModal({ title: state.data.colors.text.title, toolbar: clrToolbar(), body: clrBody(), size: 'lg', tall: true, opener: opener });
+    els.commonModalDialog.classList.add('clr-modal');
+  }
+
+  // The link that opens it (CHK COLR / CRGB detail, dictionary rows 0x581D76 / 0x581DD6); the text comes from color_text.txt
+  function clrLink(where, cls) {
+    var c = state.data && state.data.colors;
+    // v3.24: 0x58F442 (the players' color numbers) opens the numbers
+    var label = c && c.text.opens[where];
+    if (!label) return '';
+    var tab = where.indexOf('eud:') === 0 && where !== 'eud:0x58F442' ? 'slots' : 'numbers';
+    return '<button type="button" class="' + cls + '" data-open-colors="' + tab + '">' + esc(label) + '</button>';
+  }
+
+  function initColors() {
+    document.addEventListener('click', function (e) {
+      var dl = e.target.closest('[data-dl-open], [data-dl-lang], [data-dl-all], [data-dl-go]');
+      if (dl) {
+        if (dl.hasAttribute('data-dl-open')) {
+          dlOpen(dl);
+        } else if (state.dlPick && dl.hasAttribute('data-dl-lang')) {
+          var lg = dl.getAttribute('data-dl-lang');
+          var other = lg === 'ko' ? 'en' : 'ko';
+          if (!state.dlPick.langs[lg] || state.dlPick.langs[other]) state.dlPick.langs[lg] = !state.dlPick.langs[lg];  // the last one stays
+          state.dlPick.failed = false;
+          dlPaint();
+        } else if (state.dlPick && dl.hasAttribute('data-dl-all')) {
+          state.dlPick.files = state.dlPick.files.length === dlJsonFiles().length ? [] : dlJsonFiles();
+          state.dlPick.failed = false;
+          dlPaint();
+        } else if (state.dlPick && dl.hasAttribute('data-dl-go')) {
+          dlGo();
+        }
+        return;
+      }
+      var topic = e.target.closest('[data-open-topic]');
+      if (topic) {
+        e.preventDefault();
+        openTopicModal(topic.getAttribute('data-open-topic'), topic);
+        return;
+      }
+      var open = e.target.closest('[data-open-colors]');
+      if (open) {
+        e.preventDefault();
+        openColorsModal(open.getAttribute('data-open-colors'), open);
+        return;
+      }
+      if (!e.target.closest('#common-modal')) return;
+      var tab = e.target.closest('[data-clr-tab]');
+      var set = e.target.closest('[data-clr-set]');
+      var pick = e.target.closest('[data-clr-pick]');
+      if (tab) CLR.tab = tab.getAttribute('data-clr-tab');
+      else if (set) CLR.tileset = set.getAttribute('data-clr-set');
+      else if (pick) CLR.pick = parseInt(pick.getAttribute('data-clr-pick'), 10);
+      else return;
+      clrRedraw();
+    });
+  }
+
+
+  /* v3.18 topics (topic_text.txt in dict.json triggers.topics): a 'title ›' link on each detail the topic is at (Triggers
+     condition / action detail: bottom of the argument card; dictionary row / CHK section: next to the player color link),
+     a common modal with the lines, an optional table and the tips; closing returns to the same place. */
+  /* v3.25 the key table window (key_text.txt; the dictionary row 0x596A18): its notes, one filter over the key names and
+     offsets, a table of offset · key · address · EPD · mask (address, EPD and mask copy on click). The key names are the
+     file's own: Korean, or its English column on the English screen (not the en/ tables). */
+  function keysLink(where, cls) {
+    var k = state.data && state.data.keys;
+    var label = k && k.text.opens[where];
+    return label ? '<button type="button" class="' + cls + '" data-open-keys="' + esc(where) + '">' + esc(label) + '</button>' : '';
+  }
+
+  function keysMask(m) {
+    return '0x' + ('00000000' + m.toString(16).toUpperCase()).slice(-8);
+  }
+
+  function keysRows(q) {
+    var en = I18N.lang === 'en';
+    var tokens = String(q || '').toLowerCase().split(/\s+/).filter(Boolean);
+    return state.data.keys.keys.filter(function (k) {
+      var h = iscHex2(k[0]);
+      var hay = [k[1], k[2], h, '0x' + h, '+0x' + h].join('\n').toLowerCase();
+      return tokens.every(function (t) { return hay.indexOf(t) !== -1; });
+    }).map(function (k) {
+      var addr = fmtHex(k[3]);
+      return '<tr data-key-off="' + k[0] + '"><td class="mono">+0x' + iscHex2(k[0]) + '</td><td class="keys-name" data-tr-skip>' + esc(en ? k[2] : k[1]) + '</td>' +
+        '<td class="mono"><button type="button" class="copy-inline" data-copy="' + addr + '">' + addr + '</button></td>' +
+        '<td class="mono"><button type="button" class="copy-inline" data-copy="' + k[4] + '">EPD ' + k[4] + '</button></td>' +
+        '<td class="mono"><button type="button" class="copy-inline" data-copy="' + keysMask(k[5]) + '">' + keysMask(k[5]) + '</button></td></tr>';
+    }).join('');
+  }
+
+  function openKeysModal(opener) {
+    var k = state.data && state.data.keys;
+    if (!k) return;
+    var body = '<div class="trg-card topic-lines">' + k.text.notes.map(function (n) { return '<p class="trg-p">' + esc(n) + '</p>'; }).join('') + '</div>' +
+      '<input type="search" class="btnsets-filter keys-filter" placeholder="필터" aria-label="' + esc(k.text.title) + '" autocomplete="off" spellcheck="false">' +
+      '<div class="topic-table-wrap"><table class="trg-layout-table topic-table keys-table"><thead><tr>' +
+      k.text.head.map(function (h) { return '<th>' + esc(h) + '</th>'; }).join('') + '</tr></thead><tbody>' + keysRows('') + '</tbody></table></div>';
+    openModal({ title: k.text.title, body: body, size: 'md', opener: opener });
+    els.commonModalDialog.classList.add('keys-modal');
+    var f = els.commonModalBody.querySelector('.keys-filter');
+    f.addEventListener('input', function () {
+      els.commonModalBody.querySelector('.keys-table tbody').innerHTML = keysRows(f.value);
+    });
+  }
+
+  function keysInit() {
+    document.addEventListener('click', function (e) {
+      var open = e.target.closest('[data-open-keys]');
+      if (open) openKeysModal(open);
+    });
+  }
+
+  function topicList() {
+    var t = state.data && state.data.triggers;
+    return (t && t.topics) || [];
+  }
+
+  function topicLinks(where) {
+    var hit = topicList().filter(function (t) { return t.at.indexOf(where) !== -1; });
+    if (!hit.length) return '';
+    return '<div class="topic-links" data-tr-sec="topics">' + hit.map(function (t) {
+      return '<button type="button" class="trg-val-link topic-link" data-open-topic="' + esc(t.id) + '">' + esc(t.title) + '<span class="topic-arrow"> ›</span></button>';
+    }).join('') + '</div>';
+  }
+
+  // a topic text: English from en/topics.txt first (the window's own table), an address as a link
+  function topicText(t) {
+    return esc(tr(t, null, 'topics')).replace(/0x[0-9A-Fa-f]{6,8}\b/g, function (hex) { return trgAddr(hex); });
+  }
+
+  function openTopicModal(id, opener) {
+    var t = topicList().filter(function (x) { return x.id === id; })[0];
+    if (!t) return;
+    var body = '<div class="trg-card topic-lines">' + t.lines.map(function (l) { return '<p class="trg-p">' + topicText(l) + '</p>'; }).join('') + '</div>';
+    if (t.head && t.head.length) {
+      body += '<div class="topic-table-wrap"><table class="trg-layout-table topic-table"><thead><tr>' +
+        t.head.map(function (h) { return '<th>' + esc(h) + '</th>'; }).join('') + '</tr></thead><tbody>' +
+        t.rows.map(function (r) { return '<tr>' + r.map(function (c) { return '<td>' + topicText(c) + '</td>'; }).join('') + '</tr>'; }).join('') +
+        '</tbody></table></div>';
+    }
+    if (t.tips && t.tips.length) {
+      body += '<div class="trg-card topic-tips">' + t.tips.map(function (l) { return '<p class="trg-p">' + topicText(l) + '</p>'; }).join('') + '</div>';
+    }
+    var back = '';
+    var onBack = null;
+    var sheetOp = opener && els.commonModal.contains(opener) && state.trg.sheetOp ? state.trgOps.get(state.trg.sheetOp) : null;
+    if (sheetOp) {
+      var argIdx = state.trg.sheetArg;
+      back = argIdx >= 0 ? sheetOp.args[argIdx].name : sheetOp.name;
+      onBack = function () {
+        if (argIdx >= 0) trgOpenValues(sheetOp, argIdx, opener);
+        else trgOpenSheet(sheetOp, opener);
+      };
+    }
+    openModal({ title: t.title, body: body, size: 'md', opener: opener, back: back, onBack: onBack });
+    els.commonModalDialog.classList.add('topic-modal');
+    els.commonModalDialog.setAttribute('data-tr-sec', 'topics');  // the window's text from en/topics.txt first
+  }
+
+  /* v3.24 전체 검색: one window over every section from the data already read (dict.json · en.json). The entries of the
+     sections are indexed once per language when the window first opens; a query runs 120ms after the last key. In a
+     section: a name equals the query > starts with it > holds it > its text holds it (a number token: the item's own
+     number); the dictionary keeps its own search and order (address · EPD · name · body). The first five of each section,
+     then '{n}건 더' (that section with the same filter). */
+  var GS_SECS = ['dict', 'triggers', 'dat', 'chk', 'tbl', 'iscript', 'ai'];
+  var GS_TOP = 5;
+  var GS_HINT = '주소 · 이름 · 낱말';  // the input's hint (a text of its own for the English table)
+  var GS = { index: {}, timer: 0, q: '', res: null, shown: [], active: -1 };
+
+  function gsSub(t, cls) {
+    return t ? '<span class="' + cls + '">' + esc(t) + '</span>' : '';
+  }
+
+  function gsRuleLabel(r, sec) {
+    var text = I18N.lang === 'en' ? trText(r[1], sec) : r[1];
+    return '<span class="gs-tag">' + esc(r[0]) + '</span>' + esc(String(text).replace(/`/g, ''));
+  }
+
+  function gsIndex() {
+    var lang = I18N.lang === 'en' ? 'en' : 'ko';
+    if (GS.index[lang]) return GS.index[lang];
+    var t0 = performance.now();
+    var out = [];
+    var chars = 0;
+    function uniq(list) {
+      return list.filter(function (x, k) { return list.indexOf(x) === k; });
+    }
+    function add(sec, names, texts, num, label, go, trSec) {
+      var nm = names.filter(Boolean).map(String);
+      var tx = texts.filter(Boolean).map(String);
+      if (lang === 'en') {  // the English screen finds the English text too
+        nm = uniq(nm.concat(nm.map(function (x) { return trText(x, trSec); })));
+        tx = uniq(tx.concat(tx.map(function (x) { return trText(x, trSec); })));
+      }
+      var low = nm.map(function (x) { return x.toLowerCase(); });
+      var hay = low.concat(tx.map(function (x) { return x.toLowerCase(); })).join('\n');
+      chars += hay.length;
+      out.push({ sec: sec, names: low, hay: hay, num: num, label: label, go: go });
+    }
+    var t = trgData() || {};
+    ['cond', 'act'].forEach(function (kind) {
+      (t[kind] || []).forEach(function (op) {
+        add('triggers', [op.name, op.ko], [op.does, op.caution], op.code,
+          '<span class="gs-tag">' + TRG_KIND_LABEL[kind] + '</span>' + esc(op.name) + gsSub(op.ko, 'gs-sub'),
+          { sec: 'triggers', mode: kind, sel: op._key, view: -1 }, 'triggers');
+      });
+    });
+    topicList().forEach(function (tp) {
+      add('triggers', [tp.title], [].concat(tp.lines || [], tp.tips || [], tp.head || [], [].concat.apply([], tp.rows || [])), undefined,
+        '<span class="gs-tag">주제</span><span data-tr-sec="topics">' + esc(tp.title) + '</span>', { topic: tp.id }, 'topics');
+    });
+    state.datTables.forEach(function (tb) {
+      add('dat', [tb.id, tb.id + '.dat'], [], undefined, '<span class="mono">' + esc(tb.id) + '</span>', { sec: 'dat', table: tb.id, dat: [] }, 'dat');
+      tb.cols.forEach(function (c) {
+        add('dat', [c.en, c.ko, c.name], [fmtHex(c.address)], undefined,
+          '<span class="mono">' + esc(tb.id) + '</span> · ' + esc(c.en) + gsSub(c.ko, 'gs-sub'),
+          { sec: 'dat', dat: [{ t: tb.id, i: c.first }], col: c.name }, 'dat');
+      });
+      for (var i = 0; i < tb.rows; i++) {
+        var o = tb.id === 'orders' && Array.isArray(tb.orders) ? tb.orders[i] : null;
+        add('dat', [tb.names[i]], o ? [o[1], o[2]] : [], i,
+          '<span class="mono">' + esc(tb.id) + ' · ' + i + '</span> ' + esc(tb.names[i]), { sec: 'dat', dat: [{ t: tb.id, i: i }] }, 'orders');
+      }
+    });
+    state.chkSections.forEach(function (s) {
+      add('chk', [s.id.trim()], [s.desc].concat(s.fields.map(function (f) { return f.name; })), undefined,
+        '<span class="mono">' + esc(s.id) + '</span>' + gsSub(s.desc, 'gs-desc'), { sec: 'chk', chk: s.id }, 'chk');
+    });
+    state.tblItems.forEach(function (it) {
+      add('tbl', [it.enD], [it.key], it.n, '<span class="mono">' + it.n + '</span> ' + esc(it.enD), { sec: 'tbl', tbl: it.n }, 'tbl');
+    });
+    state.iscScripts.forEach(function (s) {
+      add('iscript', [s.name], [], s.id, '<span class="mono">' + s.id + '</span> ' + esc(s.name),
+        { sec: 'iscript', mode: 'scripts', isc: [{ k: 'script', s: s.id }] }, 'iscript');
+    });
+    state.iscOps.forEach(function (op) {
+      add('iscript', [op.name], ['0x' + iscHex2(op.code)].concat(op.does), undefined, '<span class="mono">0x' + iscHex2(op.code) + '</span> ' + esc(op.name),
+        { sec: 'iscript', mode: 'ops', isc: [{ k: 'op', op: op.code }] }, 'iscript');
+    });
+    ((state.iscData && state.iscData.rules) || []).forEach(function (r) {
+      add('iscript', [], [r[0], r[1]], undefined, gsRuleLabel(r, 'iscript'), { sec: 'iscript', mode: 'rules', isc: [] }, 'iscript');
+    });
+    state.aiScripts.forEach(function (s) {
+      add('ai', [s.code, s.name], [], undefined, '<span class="mono">' + esc(s.code) + '</span> ' + esc(s.name),
+        { sec: 'ai', mode: 'scripts', ai: [{ k: 'script', i: s.idx }] }, 'ai');
+    });
+    state.aiOps.forEach(function (op) {
+      add('ai', [op.name], op.does, op.num, '<span class="mono">' + op.num + '</span> ' + esc(op.name), { sec: 'ai', mode: 'ops', ai: [{ k: 'op', op: op.num }] }, 'ai');
+    });
+    ((state.aiData && state.aiData.rules) || []).forEach(function (r) {
+      add('ai', [], [r[0], r[1]], undefined, gsRuleLabel(r, 'ai'), { sec: 'ai', mode: 'rules', ai: [] }, 'ai');
+    });
+    try {
+      performance.measure('gs-index', { start: t0, detail: { lang: lang, entries: out.length, chars: chars } });
+    } catch (e) {}
+    GS.index[lang] = out;
+    return out;
+  }
+
+  // The dictionary part: the dictionary's own search over 전체 (the default range; everything when that finds nothing)
+  function gsDictRows(q) {
+    var pq = parseSearchQuery(q);
+    if (pq.type === 'empty') return [];
+    var f = defaultFiltersForScope('all');
+    var inScope = [];
+    var all = [];
+    for (var i = 0; i < state.rows.length; i++) {
+      var r = state.rows[i];
+      if (!applyQueryToRow(r, pq, null, false)) continue;
+      all.push(r);
+      if (matchesFiltersWith(r, f)) inScope.push(r);
+    }
+    return (inScope.length ? inScope : all).sort(function (a, b) { return searchRank(a, pq) - searchRank(b, pq) || compareByAddr(a, b); });
+  }
+
+  function gsHit(e, tokens) {
+    for (var k = 0; k < tokens.length; k++) {
+      var tok = tokens[k];
+      if (/^\d+$/.test(tok)) {  // a number: the item's own number, else a name holding it (not an address in the text)
+        if (e.num !== undefined ? e.num !== parseInt(tok, 10) : !e.names.some(function (x) { return x.indexOf(tok) !== -1; })) return false;
+      } else if (e.hay.indexOf(tok) === -1) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  function gsRank(e, q) {
+    if (e.num !== undefined && /^\d+$/.test(q)) return 1;
+    var k;
+    for (k = 0; k < e.names.length; k++) if (e.names[k] === q) return 1;
+    for (k = 0; k < e.names.length; k++) if (e.names[k].indexOf(q) === 0) return 2;
+    for (k = 0; k < e.names.length; k++) if (e.names[k].indexOf(q) !== -1) return 3;
+    return 4;
+  }
+
+  function gsSearch(q) {
+    var low = q.toLowerCase();
+    var tokens = low.split(' ');
+    var res = { dict: gsDictRows(q).map(function (r) { return { sec: 'dict', row: r }; }) };
+    var idx = gsIndex();
+    var hits = {};
+    for (var i = 0; i < idx.length; i++) {
+      if (!gsHit(idx[i], tokens)) continue;
+      (hits[idx[i].sec] = hits[idx[i].sec] || []).push({ e: idx[i], r: gsRank(idx[i], low), i: i });
+    }
+    Object.keys(hits).forEach(function (s) {
+      res[s] = hits[s].sort(function (a, b) { return a.r - b.r || a.i - b.i; }).map(function (x) { return x.e; });
+    });
+    return res;
+  }
+
+  function gsLabel(x) {
+    if (!x.row) return x.label;
+    var r = x.row;
+    return '<span class="mono">' + esc(r._addr !== null ? fmtHex(r._addr) : r.id) + '</span> ' + esc(r.n) + gsSub(r.ko, 'gs-sub');
+  }
+
+  function gsRender() {
+    var html = '';
+    var shown = [];
+    var res = GS.res;
+    if (res) {
+      GS_SECS.forEach(function (s) {
+        var list = res[s];
+        if (!list || !list.length) return;
+        var rows = list.slice(0, GS_TOP).map(function (x) {
+          shown.push(x);
+          return '<button type="button" class="isc-row gs-row" data-gs-i="' + (shown.length - 1) + '"><span class="isc-row-name gs-main">' + gsLabel(x) +
+            '</span><span class="isc-row-go">›</span></button>';
+        }).join('');
+        var more = list.length - GS_TOP;
+        html += '<section class="gs-group" data-tr-sec="' + s + '"><div class="detail-sec-title">' + esc(getSection(s).label) + '</div>' +
+          '<div class="trg-card gs-list">' + rows +
+          (more > 0 ? '<button type="button" class="isc-row gs-row gs-more" data-gs-more="' + s + '">' + more.toLocaleString() + '건 더</button>' : '') +
+          '</div></section>';
+      });
+      if (!html) html = '<p class="gs-none">결과 없음</p>';
+    }
+    GS.shown = shown;
+    GS.active = -1;
+    els.commonModalBody.innerHTML = html;
+    els.commonModalBody.scrollTop = 0;
+  }
+
+  function gsRun() {
+    clearTimeout(GS.timer);
+    GS.timer = 0;
+    var inp = els.commonModalToolbar.querySelector('.gs-input');
+    if (!inp) return;
+    var q = inp.value.trim().replace(/\s+/g, ' ');
+    GS.q = q;
+    GS.res = (q.length >= 2 || /^\d$/.test(q)) ? gsSearch(q) : null;  // two letters, or a number / address from one
+    gsRender();
+  }
+
+  function gsMove(d) {
+    var rows = els.commonModalBody.querySelectorAll('.gs-row');
+    if (!rows.length) return;
+    GS.active = Math.max(0, Math.min(rows.length - 1, GS.active + d));
+    for (var k = 0; k < rows.length; k++) rows[k].classList.toggle('gs-active', k === GS.active);
+    rows[GS.active].scrollIntoView({ block: 'nearest' });
+  }
+
+  function gsOpen(opener) {
+    if (!state.data || !els.commonModal) return;
+    if (!els.commonModal.hidden) {
+      var cur = els.commonModalToolbar.querySelector('.gs-input');
+      if (cur) cur.focus();
+      return;
+    }
+    for (var k = 0; k < state.overlayStack.length; k++) if (state.overlayStack[k].type !== 'detail') return;  // a sheet or menu is open
+    gsIndex();
+    GS.q = '';
+    GS.res = null;
+    openModal({
+      title: '전체 검색',
+      toolbar: '<input type="search" class="u-modal-search gs-input" placeholder="' + esc(GS_HINT) + '" aria-label="전체 검색" autocomplete="off" spellcheck="false" enterkeyhint="search">',
+      body: '', size: 'md', tall: true, opener: opener,
+      onClose: function () { clearTimeout(GS.timer); GS.timer = 0; }
+    });
+    els.commonModalDialog.classList.add('gs-modal');
+    var inp = els.commonModalToolbar.querySelector('.gs-input');
+    inp.addEventListener('input', function () {
+      clearTimeout(GS.timer);
+      GS.timer = setTimeout(gsRun, 120);
+    });
+    inp.addEventListener('keydown', function (e) {
+      if (e.isComposing || e.keyCode === 229) return;
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+        e.preventDefault();
+        if (GS.timer) gsRun();
+        gsMove(e.key === 'ArrowDown' ? 1 : -1);
+      } else if (e.key === 'Enter') {
+        e.preventDefault();
+        if (GS.timer) gsRun();
+        var rows = els.commonModalBody.querySelectorAll('.gs-row');
+        var pick = rows[GS.active >= 0 ? GS.active : 0];
+        if (pick) pick.click();
+      }
+    });
+    inp.focus();
+  }
+
+  // The dictionary list 전체 with the query (the dictionary's 더 보기)
+  function gsGoDict(q) {
+    state.navType = 'all';
+    state.navId = '';
+    state.viewMode = 'table';
+    state.cats = new Set(['game']);
+    state.perms = new Set();
+    state.storageOnly = false;
+    state.cautionOnly = false;
+    state.effectOnly = false;
+    state.dynOnly = false;
+    state.unverifiedOnly = false;
+    state.ptrFilter = 'all';
+    state.minSize = 0;
+    state.syncFilter = 'all';
+    state.euddbFilter = 'all';
+    state.autoSortForStorage = false;
+    state.autoExpandedCatsForStorage = false;
+    state.sortBeforeQuery = null;
+    state.query = q;
+    els.searchInput.value = q;
+    if (!els.detailPanel.hidden) closeOverlayDirect('detail', false);
+    setSection('dict', { replaceHash: true });
+    renderSidebar();
+    recomputeAndRender();
+    if (!state.scrollLocked) window.scrollTo(0, 0);
+  }
+
+  // '{n}건 더': the window closes, the section opens with the query in its filter (the view of its first result)
+  function gsMore(s) {
+    var q = GS.q;
+    var list = (GS.res && GS.res[s]) || [];
+    closeOverlayDirect('common', false);
+    if (s === 'dict') {
+      gsGoDict(q);
+      return;
+    }
+    var first = list.length ? list[0].go : null;
+    if (s === 'triggers' && first) {
+      var mode = first.topic ? 'topics' : first.mode;
+      if (mode !== state.trg.mode) {
+        state.trg.mode = mode;
+        state.trg.sel = '';
+      }
+    } else if (s === 'dat' && first) {
+      var item = list.filter(function (x) { return x.go.dat && x.go.dat.length && !x.go.col; })[0] || list[0];
+      var tid = item.go.dat && item.go.dat.length ? item.go.dat[0].t : item.go.table;
+      if (tid && state.datTables.has(tid)) state.dat.table = tid;
+    } else if ((s === 'iscript' || s === 'ai') && first) {
+      var st = s === 'ai' ? state.ai : state.isc;
+      if (first.mode !== st.mode) {
+        st.mode = first.mode;
+        st.stack = [];
+      }
+    }
+    setSection(s, { query: q, replaceHash: true });
+  }
+
+  function gsGo(x, el) {
+    if (x.row) {
+      trgOpenDictRow(x.row.id, el);
+      return;
+    }
+    if (x.go.topic) {
+      openTopicModal(x.go.topic, null);
+      return;
+    }
+    xsecGo(x.go, el);
+    if (x.go.col) datFocusCol(x.go.col);
+  }
+
+  /* v3.24 links between the dictionary and DAT: a dictionary row and the DAT column at its address (one each way) */
+  function datColLinks() {
+    if (state.datColLinks) return state.datColLinks;
+    var byAddr = new Map();
+    state.rows.forEach(function (r) {
+      if (r.dat && r._addr !== null) byAddr.set(r._addr, r.id);
+    });
+    var toCol = new Map();
+    var toRow = new Map();
+    state.datTables.forEach(function (t) {
+      t.cols.forEach(function (c) {
+        var id = byAddr.get(c.address);
+        if (!id) return;
+        toCol.set(id, { t: t.id, col: c.name });
+        toRow.set(t.id + ':' + c.name, id);
+      });
+    });
+    state.datColLinks = { toCol: toCol, toRow: toRow };
+    return state.datColLinks;
+  }
+
+  // The DAT item where the column starts, its line marked; no column: the table's list
+  function datGotoCol(tid, colName, el) {
+    var t = state.datTables.get(tid);
+    if (!t) return;
+    var col = colName ? t._col[colName] : null;
+    xsecGo(col ? { sec: 'dat', dat: [{ t: tid, i: col.first }], col: col.name } : { sec: 'dat', table: tid, dat: [] }, el);
+    if (col) datFocusCol(col.name);
+  }
+
+  // The column's dictionary row in a DAT item detail (사전 ›, v3.24.1 at the end of the address line)
+  function datDictLink(t, col) {
+    var id = datColLinks().toRow.get(t.id + ':' + col.name);
+    return id ? '<button type="button" class="trg-val-link dat-dict-link" data-goto-dict="' + esc(id) + '">사전 ›</button>' : '';
+  }
+
+  function datFocusCol(name) {
+    var host = trgIsCompact() ? els.commonModalBody : document.querySelector('#section-dat .dat-aside');
+    var cell = host ? host.querySelector('[data-dat-col="' + name + '"]') : null;
+    if (!cell) return;
+    cell.parentElement.classList.add('dat-col-hit');
+    cell.parentElement.scrollIntoView({ block: 'nearest' });
+  }
+
+  function gsInit() {
+    if (els.gsToggle) {
+      els.gsToggle.addEventListener('click', function () { gsOpen(els.gsToggle); });
+    }
+    els.commonModalBody.addEventListener('click', function (e) {
+      if (!els.commonModalDialog.classList.contains('gs-modal')) return;
+      var row = e.target.closest('[data-gs-i]');
+      if (row) {
+        var x = GS.shown[parseInt(row.getAttribute('data-gs-i'), 10)];
+        if (x) gsGo(x, row);
+        return;
+      }
+      var more = e.target.closest('[data-gs-more]');
+      if (more) gsMore(more.getAttribute('data-gs-more'));
+    });
+    document.addEventListener('click', function (e) {
+      var toDat = e.target.closest('[data-goto-dat]');
+      if (toDat) {
+        var p = toDat.getAttribute('data-goto-dat').split(':');
+        datGotoCol(p[0], p[1], toDat);
+        return;
+      }
+      var toDict = e.target.closest('[data-goto-dict]');
+      if (toDict) trgOpenDictRow(toDict.getAttribute('data-goto-dict'), toDict);
+    });
+  }
+
+  // A text drawn from pieces ('명령 62 · 인자 1B · 유닛'): each Korean word in its own span, so the English screen can change
+  // the words one by one; the Korean screen reads the same
+  function trSplit(text) {
+    return esc(text).replace(/[가-힣][가-힣 ]*[가-힣]|[가-힣]/g, function (w) { return '<span>' + w + '</span>'; });
+  }
+
+  // A word of an op tag ('명령 0x03 · 인자 1B'): its English is the tag's own (singular) word from en/tags.txt
+  function trTagWord(w) {
+    return '<span data-tr-sec="tags">' + w + '</span>';
+  }
+
+  function isMobileLayout() {
+    return window.innerWidth < 640;
+  }
+
+  function isDetailOverlay() {
+    if (window.innerWidth >= 1380) return false;
+    if (window.innerWidth >= 1120 && document.body.classList.contains('sidebar-collapsed')) return false;
+    return true;
+  }
+
+  function parseHexVal(val) {
+    if (val === null || val === undefined || val === '') return null;
+    if (typeof val === 'number') return Number.isFinite(val) ? val : null;
+    var s = String(val).trim().replace(/^0x/i, '').replace(/h$/i, '');
+    if (!s || !/^[0-9a-f]+$/i.test(s)) return null;
+    var n = parseInt(s, 16);
+    return Number.isFinite(n) ? n : null;
+  }
+
+  function parseOffsetVal(val) {
+    if (val === null || val === undefined || val === '') return null;
+    if (typeof val === 'number') return Number.isFinite(val) ? val : null;
+    var s = String(val).trim();
+    if (/^\+?0x[0-9a-f]+$/i.test(s)) return parseInt(s.replace(/^\+/, ''), 16);
+    if (/^\d+$/.test(s)) return parseInt(s, 10);
+    return null;
+  }
+
+  function fmtHex(n, pad) {
+    if (n === null || n === undefined || !Number.isFinite(n)) return '';
+    var p = pad || 6;
+    return '0x' + n.toString(16).toUpperCase().padStart(p, '0');
+  }
+
+  function fmtOffset(o, pad) {
+    if (o === null || o === undefined || !Number.isFinite(o)) return '';
+    var p = pad || 2;
+    return '+0x' + o.toString(16).toUpperCase().padStart(p, '0');
+  }
+
+  function toEpd(addr) {
+    var rem = ((addr % 4) + 4) % 4;
+    var epd = (addr - rem - DEATHS_BASE) / 4;
+    return { epd: epd, rem: rem };
+  }
+
+  function fromEpd(epd) {
+    return DEATHS_BASE + epd * 4;
+  }
+
+  function fmtSizeCompact(row) {
+    var s = row.s || row.tot || 0;
+    var c = row.c || 1;
+    if (state.navType === 'struct' && row.sg === state.navId) {
+      var stMeta = state.structMap.get(state.navId);
+      if (stMeta && stMeta.items > 1 && c === stMeta.items) {
+        return s.toLocaleString() + 'B';
+      }
+    }
+    if (c > 1) return s + 'B×' + c.toLocaleString();
+    return s.toLocaleString() + 'B';
+  }
+
+  function fmtSizeDetailed(row) {
+    var s = row.s || row.tot || 0;
+    var c = row.c || 1;
+    var st = row.st || 0;
+    if (c > 1) {
+      if (row.spanBytes && row.spanEnd) {
+        var pureTot = row.tot || s * c;
+        var spanEndNum = parseHexVal(row.spanEnd);
+        var spanRange = (row._hex && spanEndNum !== null) ? (', ' + row._hex + '..' + fmtHex(spanEndNum)) : '';
+        return s.toLocaleString() + 'B × ' + c.toLocaleString() + '개 (순수 ' +
+          pureTot.toLocaleString() + 'B · 4B 정렬 틈 포함 ' +
+          row.spanBytes.toLocaleString() + 'B' + spanRange + ')';
+      }
+      if (st > 0 && st !== s) {
+        return s.toLocaleString() + 'B × ' + c.toLocaleString() + '개 (간격 ' + st.toLocaleString() + 'B)';
+      }
+      var tot = row.tot || s * c;
+      return s.toLocaleString() + 'B × ' + c.toLocaleString() + '개 (총 ' + tot.toLocaleString() + 'B)';
+    }
+    return s.toLocaleString() + 'B';
+  }
+
+  function fmtStrideCompact(struct) {
+    var st = struct.stride || 0;
+    return st.toLocaleString() + 'B×' + (struct.items || 1).toLocaleString();
+  }
+
+  function fmtMinSize(n) {
+    if (n >= 1024) return (n / 1024) + 'KB+';
+    return n + 'B+';
+  }
+
+  function derivePerm(row) {
+    if (row.permUi && PERM_META[row.permUi]) return row.permUi;
+    if (row.perm && PERM_META[row.perm]) return row.perm;
+    var k = row.k || 'unknown';
+    var r = row.r || '';
+    var w = row.w || '';
+    if (k === 'legacy-unsupported' || !r) return 'N/A';
+    if (r === 'r' && w === 'w') return 'VAR';
+    if (r === 'r' && w === '0') return 'FIX';
+    if (row.probe && row.probe.cls === 'crash-write') return 'RO!';
+    if (r === 'R' && (w === '0' || w === 'w')) return 'RO';
+    if (r === 'R' && w === '?') return 'RW*';
+    if (row.unionGuard) return 'RW*';
+    return 'RW';
+  }
+
+  function renderPermBadge(perm) {
+    var p = (perm && PERM_META[perm]) ? perm : 'N/A';
+    var meta = PERM_META[p];
+    return '<span class="badge badge-perm ' + meta.cls + '" title="' + esc(meta.tip) + '">' + esc(p) + '</span>';
+  }
+
+  function renderVBadge(v, inTable) {
+    if (!v) return '<span class="badge badge-none" title="SC:R 실기 확인 미기록">-</span>';
+    var strong = v.indexOf('e') !== -1;
+    var parts = [];
+    if (v.indexOf('r') !== -1) parts.push('Read');
+    if (v.indexOf('w') !== -1) parts.push('Write');
+    if (v.indexOf('e') !== -1) parts.push('Effect');
+    var tip = 'SC:R 실기 확인: ' + parts.join(' · ');
+    if (strong) {
+      return '<span class="badge badge-v badge-v-strong" title="' + esc(tip) + '">' + esc(v) + '</span>';
+    }
+    if (inTable) {
+      return '<span class="badge badge-v-quiet" title="' + esc(tip) + '">' + esc(v) + '</span>';
+    }
+    return '<span class="badge badge-v" title="' + esc(tip) + '">' + esc(v) + '</span>';
+  }
+
+  function renderLBadge(l) {
+    if (l === 'same') return '<span class="badge badge-l-same">공통</span>';
+    if (l === 'local') return '<span class="badge badge-l-local">로컬</span>';
+    return '';
+  }
+
+  function renderPtrPill(ptr) {
+    if (!ptr || ptr.kind === 'exec') return '';
+    if (ptr.kind === 'object') {
+      var label = ptr.target ? ('→' + ptr.target) : '→객체';
+      return '<span class="ptr-pill ptr-obj" title="객체 포인터 (' + esc(ptr.target || '') + ')">' + esc(label) + '</span>';
+    }
+    if (ptr.kind === 'data') {
+      if (ptr.dyn) {
+        return '<span class="ptr-pill ptr-dyn" title="동적 힙 포인터 (실행마다 주소 변동)' + (ptr.target ? ' · ' + esc(ptr.target) : '') + '">ptr·동적</span>';
+      }
+      return '<span class="ptr-pill ptr-data" title="데이터 포인터' + (ptr.target ? ' (' + esc(ptr.target) + ')' : '') + '">ptr</span>';
+    }
+    return '';
+  }
+
+  function renderDiffPill(euddbSrc) {
+    if (euddbSrc === 'scr-only') {
+      return '<span class="diff-pill diff-scr-only" title="기존 EUDDB에 없으며 SC:R 지원표에만 있음">EUDDB 없음</span>';
+    }
+    if (euddbSrc === 'upgraded') {
+      return '<span class="diff-pill diff-upgraded" title="기존 EUDDB에서 Unsupported였으나 SC:R에서 작동">EUDDB 교정</span>';
+    }
+    if (euddbSrc === 'euddb-only') {
+      return '<span class="diff-pill diff-euddb-only" title="기존 EUDDB 전용 · SC:R에서 미지원">SC:R 미지원</span>';
+    }
+    return '';
+  }
+
+  function renderNonEnginePill(nonEngine) {
+    if (!nonEngine) return '';
+    return '<span class="non-engine-pill">더미</span>';
+  }
+
+  var WARN_LABEL = { bug: 'SC:R 버그', clobber: '쓰기 금지', align: '포인터 정렬' };
+
+  function warnLabel(warn) {
+    return WARN_LABEL[warn && warn.type] || WARN_LABEL.align;
+  }
+
+  function renderWarnPill(warn) {
+    if (!warn || !warn.msg) return '';
+    if (warn.type === 'bug' || warn.type === 'clobber') {
+      return '<span class="warn-pill warn-pill-bug" title="' + esc(warn.msg) + '">' + esc(warnLabel(warn)) + '</span>';
+    }
+    return '<span class="warn-pill warn-pill-align" title="' + esc(warn.msg) + '">포인터 정렬</span>';
+  }
+
+  function renderWarnCallout(warn) {
+    if (!warn || !warn.msg) return '';
+    var isBug = warn.type === 'bug' || warn.type === 'clobber';
+    var cls = isBug ? 'warn-callout warn-callout-bug' : 'warn-callout warn-callout-align';
+    var heading = warn.type === 'bug' ? 'SC:R 버그'
+      : (warn.type === 'clobber' ? '쓰면 값 파괴' : '4B 공용체 포인터 정렬 주의');
+    return (
+      '<div class="' + cls + '" role="alert">' +
+        '<div class="warn-callout-head">' +
+          '<svg class="warn-callout-icon" width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">' +
+            '<path d="M8 1.75L14.5 13.25H1.5L8 1.75Z" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/>' +
+            '<path d="M8 6V9.25M8 11.4V11.6" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>' +
+          '</svg>' +
+          '<span>' + esc(heading) + '</span>' +
+        '</div>' +
+        '<p class="warn-callout-msg">' + esc(warn.msg) + '</p>' +
+      '</div>'
+    );
+  }
+
+  function describeV(v) {
+    if (!v) return '확인 기록 없음';
+    var parts = [];
+    if (v.indexOf('r') !== -1) parts.push('읽기 확인 (r)');
+    if (v.indexOf('w') !== -1) parts.push('쓰기 확인 (w)');
+    if (v.indexOf('e') !== -1) parts.push('게임 효과 확인 (e)');
+    return parts.join(' · ') || v;
+  }
+
+  function showToast(msg) {
+    els.toast.textContent = msg;
+    els.toast.hidden = false;
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(function () {
+      els.toast.hidden = true;
+    }, 1700);
+  }
+
+  // v3.23: a copy button says 복사됨 for 1.2 seconds
+  function copyFrom(el) {
+    copyText(el.getAttribute('data-copy'));
+    if (el.__copyTimer) clearTimeout(el.__copyTimer);
+    else el.__copyHtml = el.innerHTML;
+    el.textContent = '복사됨';
+    el.__copyTimer = setTimeout(function () { el.innerHTML = el.__copyHtml; el.__copyTimer = null; }, 1200);
+  }
+
+  function copyText(text) {
+    if (!text) return;
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(function () {
+        showToast('복사됨: ' + text);
+      }).catch(function () {
+        fallbackCopy(text);
+      });
+    } else {
+      fallbackCopy(text);
+    }
+  }
+
+  function fallbackCopy(text) {
+    var ta = document.createElement('textarea');
+    ta.value = text;
+    ta.setAttribute('readonly', '');
+    ta.style.position = 'fixed';
+    ta.style.opacity = '0';
+    document.body.appendChild(ta);
+    ta.select();
+    try {
+      document.execCommand('copy');
+      showToast('복사됨: ' + text);
+    } catch (e) {
+      showToast('복사 실패');
+    }
+    document.body.removeChild(ta);
+  }
+
+  /* Sticky Offsets, Body Scroll Lock & Overlay History Stack */
+  function updateStickyOffsets() {
+    if (isMobileLayout()) {
+      // header row + section tab row, then sticky search (44px) + scope bar (36px)
+      var mTop = ((els.topbar && els.topbar.offsetHeight) || 40) + 80;
+      document.documentElement.style.setProperty('--sticky-context-top', mTop + 'px');
+      document.documentElement.style.setProperty('--sticky-thead-top', mTop + 'px');
+      return;
+    }
+    var topH = (els.topbar && els.topbar.offsetHeight) || 44;
+    var ctrlH = (els.controlsBar && els.controlsBar.offsetHeight) || 0;
+    var ctxH = (els.contextBar && !els.contextBar.hidden) ? els.contextBar.offsetHeight : 0;
+    document.documentElement.style.setProperty('--sticky-context-top', (topH + ctrlH) + 'px');
+    document.documentElement.style.setProperty('--sticky-thead-top', (topH + ctrlH + ctxH) + 'px');
+  }
+
+  function syncScrollTopBtn() {
+    var show = !state.scrollLocked && window.scrollY > 800;
+    if (els.scrollTopBtn) els.scrollTopBtn.hidden = !show;
+    if (els.mobileScrollTopBtn) els.mobileScrollTopBtn.hidden = !show;
+  }
+
+  function syncBodyScrollLock() {
+    var needsLock =
+      !els.filterModal.hidden ||
+      Boolean(els.commonModal && !els.commonModal.hidden) ||
+      Boolean(els.scopeSheet && !els.scopeSheet.hidden) ||
+      Boolean(els.sectionSheet && !els.sectionSheet.hidden) ||
+      Boolean(els.datSheet && !els.datSheet.hidden) ||
+      (!els.legendPopover.hidden && isMobileLayout()) ||
+      els.sidebar.classList.contains('open') ||
+      (!els.detailPanel.hidden && isDetailOverlay());
+
+    if (needsLock && !state.scrollLocked) {
+      state.savedScrollY = window.scrollY || window.pageYOffset || 0;
+      document.body.classList.add('scroll-locked');
+      document.body.style.top = (-state.savedScrollY) + 'px';
+      state.scrollLocked = true;
+    } else if (!needsLock && state.scrollLocked) {
+      document.body.classList.remove('scroll-locked');
+      document.body.style.top = '';
+      state.scrollLocked = false;
+      window.scrollTo(0, state.savedScrollY);
+    }
+    syncScrollTopBtn();
+  }
+
+  function syncLayoutClasses() {
+    var splitOpen = !els.detailPanel.hidden && !isDetailOverlay();
+    document.body.classList.toggle('detail-split-open', splitOpen);
+    if (!els.detailPanel.hidden) {
+      els.detailBackdrop.hidden = !isDetailOverlay();
+    } else {
+      els.detailBackdrop.hidden = true;
+    }
+    if (els.legendBackdrop) {
+      els.legendBackdrop.hidden = els.legendPopover.hidden || !isMobileLayout();
+    }
+    syncBodyScrollLock();
+  }
+
+  function getNavHash() {
+    if (state.navType === 'struct') return 's-' + state.navId + (state.viewMode === 'bytemap' ? ':map' : '');
+    if (state.navType === 'dat') return 'd-' + state.navId;
+    if (state.navType === 'group') return 'g-' + state.navId;
+    return '';
+  }
+
+  function pushOverlayEntry(type, opener, hashValue) {
+    if (state.overlayStack.length > 0 && state.overlayStack[state.overlayStack.length - 1].type === type) {
+      if (hashValue) {
+        try {
+          history.replaceState({ eudOverlay: type, depth: state.overlayStack.length }, '', '#' + hashValue);
+        } catch (e) {}
+      }
+      return;
+    }
+    var entry = { type: type, opener: opener || document.activeElement, pushed: false };
+    state.overlayStack.push(entry);
+    var depth = state.overlayStack.length;
+    var targetUrl = hashValue
+      ? ('#' + hashValue)
+      : (window.location.pathname + window.location.search + window.location.hash);
+    try {
+      history.pushState({ eudOverlay: type, depth: depth }, '', targetUrl);
+      entry.pushed = true;
+    } catch (e) {
+      if (hashValue) window.location.hash = '#' + hashValue;
+    }
+  }
+
+  function restoreFocus(opener) {
+    if (opener && typeof opener.focus === 'function' && document.contains(opener)) {
+      try { opener.focus({ preventScroll: true }); } catch (e) { try { opener.focus(); } catch (_) {} }
+    }
+  }
+
+  function closeOverlayDirect(type, restoreOpener) {
+    var opener = null;
+    for (var i = state.overlayStack.length - 1; i >= 0; i--) {
+      if (state.overlayStack[i].type === type) {
+        opener = state.overlayStack[i].opener;
+        state.overlayStack.splice(i, 1);
+        break;
+      }
+    }
+    if (type === 'filter') {
+      els.filterModal.hidden = true;
+      state.modalDraft = null;
+    } else if (type === 'common') {
+      if (els.commonModal) els.commonModal.hidden = true;
+      state.modalSteps = [];
+      if (typeof state.commonModalOnClose === 'function') {
+        var cb = state.commonModalOnClose;
+        state.commonModalOnClose = null;
+        try { cb(); } catch (e) {}
+      }
+    } else if (type === 'scope') {
+      if (els.scopeSheet) els.scopeSheet.hidden = true;
+    } else if (type === 'section') {
+      if (els.sectionSheet) els.sectionSheet.hidden = true;
+    } else if (type === 'datsheet') {
+      if (els.datSheet) els.datSheet.hidden = true;
+    } else if (type === 'legend') {
+      els.legendPopover.hidden = true;
+      els.legendToggle.setAttribute('aria-expanded', 'false');
+    } else if (type === 'sidebar') {
+      els.sidebar.classList.remove('open');
+      els.sidebarBackdrop.hidden = true;
+      els.sidebarToggle.setAttribute('aria-expanded', 'false');
+    } else if (type === 'detail') {
+      state.selectedId = null;
+      state.detailJumpCount = 0;
+      els.detailPanel.hidden = true;
+      syncRowSelectionUI();
+    }
+    syncLayoutClasses();
+    if (restoreOpener !== false) restoreFocus(opener);
+  }
+
+  function requestCloseOverlay(type) {
+    var top = state.overlayStack.length > 0 ? state.overlayStack[state.overlayStack.length - 1] : null;
+    // A TBL / DAT sheet that owns its section entry closes in place (the entry stays the section's)
+    if (top && top.type === type && top.xsec) {
+      closeOverlayDirect(type, true);
+      replaceUrlHash(state.section);
+      return;
+    }
+    // v3.23: a detail reached from another section closes in place (the section the link came from stays behind)
+    if (top && top.type === 'detail' && type === 'detail' && top.fromOther) {
+      closeOverlayDirect('detail', true);
+      replaceUrlHash(getNavHash());
+      return;
+    }
+    // v3.23: a common modal with stepped screens (‹ back) goes back past all of its steps
+    if (top && top.type === 'common' && type === 'common' && top.pushed && state.modalSteps && state.modalSteps.length) {
+      var mSteps = 1 + state.modalSteps.length;
+      state.modalSteps = [];
+      history.go(-mSteps);
+      return;
+    }
+    if (top && top.type === type && top.pushed) {
+      if (type === 'detail' && state.detailJumpCount > 0) {
+        var steps = 1 + state.detailJumpCount;
+        state.detailJumpCount = 0;
+        history.go(-steps);
+        return;
+      }
+      history.back();
+      return;
+    }
+    closeOverlayDirect(type, true);
+    if (type === 'detail') {
+      replaceUrlHash(getNavHash());
+    }
+  }
+
+  function setUrlHash(hashValue) {
+    var desired = hashValue ? '#' + hashValue : '';
+    if (window.location.hash === desired) return;
+    try {
+      if (desired) history.pushState({ depth: 0 }, '', desired);
+      else history.pushState({ depth: 0 }, '', window.location.pathname + window.location.search);
+    } catch (e) {
+      window.location.hash = desired;
+    }
+  }
+
+  function replaceUrlHash(hashValue) {
+    var desired = hashValue ? '#' + hashValue : '';
+    try {
+      var st = { depth: state.overlayStack.length };
+      if (desired) history.replaceState(st, '', desired);
+      else history.replaceState(st, '', window.location.pathname + window.location.search);
+    } catch (e) {
+      window.location.hash = desired;
+    }
+  }
+
+  /* Theme & Desktop Sidebar Collapse */
+  // Light unless the visitor chose dark (the head script writes data-theme from the saved choice, light by default)
+  function getEffectiveTheme() {
+    return document.documentElement.getAttribute('data-theme') === 'dark' ? 'dark' : 'light';
+  }
+
+  function syncThemeButton() {
+    var cur = getEffectiveTheme();
+    els.themeLabel.textContent = cur === 'dark' ? '라이트' : '다크';
+    els.themeToggle.setAttribute('aria-label', cur === 'dark' ? '라이트 모드로 전환' : '다크 모드로 전환');
+    if (els.themeIconMoon) els.themeIconMoon.toggleAttribute('hidden', cur === 'dark');
+    if (els.themeIconSun) els.themeIconSun.toggleAttribute('hidden', cur !== 'dark');
+  }
+
+  function toggleTheme() {
+    var next = getEffectiveTheme() === 'dark' ? 'light' : 'dark';
+    document.documentElement.setAttribute('data-theme', next);
+    try { localStorage.setItem('eud-dict-theme', next); } catch (e) {}
+    syncThemeButton();
+  }
+
+  function setDesktopSidebarCollapsed(collapsed) {
+    document.documentElement.classList.remove('sidebar-collapsed-init');
+    document.body.classList.toggle('sidebar-collapsed', collapsed);
+    if (els.desktopSidebarToggle) {
+      els.desktopSidebarToggle.setAttribute('aria-expanded', String(!collapsed));
+    }
+    try { localStorage.setItem('eud-dict-sidebar-collapsed', collapsed ? '1' : '0'); } catch (e) {}
+    syncLayoutClasses();
+    updateStickyOffsets();
+    if (state.navType === 'struct' && state.viewMode === 'bytemap') {
+      requestAnimationFrame(renderByteMap);
+    }
+  }
+
+  function applyEditionMode() {
+    var full = Boolean(state.data && state.data.edition === 'full');
+    state.isFull = full;
+    document.body.classList.toggle('edition-full', full);
+    document.body.classList.toggle('edition-public', !full);
+    if (els.editionBadge) els.editionBadge.hidden = !full;
+    if (els.featEffectOnly) els.featEffectOnly.hidden = !full;
+    if (els.featDynOnly) els.featDynOnly.hidden = !full;
+    if (els.featUnverifiedOnly) els.featUnverifiedOnly.hidden = !full;
+    if (els.modalEuddbDetails) els.modalEuddbDetails.hidden = !full;
+    applyLegendNotes();
+    if (!full) {
+      state.effectOnly = false;
+      state.dynOnly = false;
+      state.unverifiedOnly = false;
+      state.euddbFilter = 'all';
+      if (state.sortKey === 'v') {
+        state.sortKey = 'addr';
+        state.sortDir = 'asc';
+      }
+    }
+  }
+
+  // Extra legend lines shipped only in the full edition's dict.json (legendNotes: { perm: text })
+  function applyLegendNotes() {
+    var notes = (state.data && state.data.legendNotes && typeof state.data.legendNotes === 'object') ? state.data.legendNotes : {};
+    var dds = document.querySelectorAll('[data-perm-legend]');
+    for (var i = 0; i < dds.length; i++) {
+      var dd = dds[i];
+      var old = dd.querySelector('.legend-extra');
+      if (old) old.parentNode.removeChild(old);
+      var txt = notes[dd.getAttribute('data-perm-legend')];
+      if (typeof txt === 'string' && txt) {
+        var sp = document.createElement('span');
+        sp.className = 'legend-extra';
+        sp.textContent = txt;
+        dd.appendChild(sp);
+      }
+    }
+  }
+
+  /* Data Normalization */
+  function preprocessData(data) {
+    state.data = data;
+    state.isFull = Boolean(data && data.edition === 'full');
+    preprocessDat(data.dat);
+    preprocessTriggers(data.triggers);
+    preprocessTbl(data.tbl);
+    preprocessChk(data.chk);
+    preprocessIscript(data.iscript);
+    preprocessAi(data.ai);
+    state.groupMap.clear();
+    state.structMap.clear();
+    state.structLowerMap.clear();
+    state.datMap.clear();
+    state.rowById.clear();
+
+    var groups = Array.isArray(data.groups) ? data.groups : [];
+    for (var i = 0; i < groups.length; i++) {
+      state.groupMap.set(groups[i].id, groups[i].name);
+    }
+
+    var structs = Array.isArray(data.structs) ? data.structs : [];
+    for (var j = 0; j < structs.length; j++) {
+      var st = structs[j];
+      st._base = parseHexVal(st.base);
+      state.structMap.set(st.id, st);
+      state.structLowerMap.set(st.id.toLowerCase(), st);
+    }
+
+    var dats = Array.isArray(data.dats) ? data.dats : [];
+    state.datList = dats;
+    for (var di = 0; di < dats.length; di++) {
+      state.datMap.set(dats[di].id, dats[di]);
+    }
+
+    state.fnWhitelistMap.clear();
+    var rawWl = data.fnWhitelist && typeof data.fnWhitelist === 'object' ? data.fnWhitelist : {};
+    var normWlList = function (arr, kind) {
+      if (!Array.isArray(arr)) return [];
+      var out = [];
+      for (var wi = 0; wi < arr.length; wi++) {
+        var num = parseHexVal(arr[wi]);
+        if (num === null) continue;
+        var hex = fmtHex(num);
+        out.push(hex);
+        state.fnWhitelistMap.set(num, { kind: kind, hex: hex });
+      }
+      return out;
+    };
+    state.fnWhitelist = {
+      buttonFuncs: normWlList(rawWl.buttonFuncs, 'button'),
+      unitInfoFuncs: normWlList(rawWl.unitInfoFuncs, 'unitinfo')
+    };
+    // Function usage (fnInfo): button functions live in the button modal, unit-info functions in their own modal
+    var rawFi = data.fnInfo && typeof data.fnInfo === 'object' ? data.fnInfo : {};
+    state.fnList = (Array.isArray(rawFi.button) ? rawFi.button : []).map(function (f) {
+      var names = Array.isArray(f.names) ? f.names : [];
+      var nameText = names.map(function (p) { return p[0]; }).join('\n').toLowerCase();
+      var addr = parseHexVal(f.a);
+      return {
+        hex: fmtHex(addr),
+        addr: addr,
+        use: f.use === 'cond' ? 'cond' : 'act',
+        count: f.count || 0,
+        names: names,
+        code: state.isFull ? (f.code || '') : '',
+        _search: fmtHex(addr).toLowerCase() + '\n' + nameText
+      };
+    });
+    state.fnByAddr = new Map();
+    for (var fi2 = 0; fi2 < state.fnList.length; fi2++) state.fnByAddr.set(state.fnList[fi2].addr, state.fnList[fi2]);
+    state.unitInfoFns = (Array.isArray(rawFi.unitInfo) ? rawFi.unitInfo : []).map(function (f) {
+      var addr = parseHexVal(f.a);
+      // Unit names come from the one unit table (triggers.values.unit); unused units keep their number
+      var units = (Array.isArray(f.units) ? f.units : []).map(function (uid) {
+        return [uid, state.unitNames.get(uid) || ''];
+      });
+      return {
+        hex: fmtHex(addr),
+        addr: addr,
+        use: f.use === 'display' ? 'display' : 'check',
+        units: units,
+        code: state.isFull ? (f.code || '') : ''
+      };
+    });
+
+    var rawBs = Array.isArray(data.buttonSets) ? data.buttonSets : [];
+    state.buttonSets = rawBs.map(function (bs, idx) {
+      var start = parseHexVal(bs.a);
+      var end = parseHexVal(bs.end);
+      var hexStart = start !== null ? fmtHex(start) : '';
+      var hexEnd = end !== null ? fmtHex(end) : '';
+      var owners = Array.isArray(bs.owners) ? bs.owners.filter(Boolean) : [];
+      var ownerShort = bs.ownerShort || owners[0] || '';
+      var icons = bs.icons || '';
+      var unitIds = Array.isArray(bs.unitIds) ? bs.unitIds : [];
+      // Text search looks at names only (owner units / cards, icons); addresses match by range, unit IDs and #index whole
+      var searchStr = [ownerShort, owners.join(' '), icons].join('\n').toLowerCase();
+      var wholeTokens = new Set(['#' + (idx + 1)]);
+      for (var ui = 0; ui < unitIds.length; ui++) wholeTokens.add(String(unitIds[ui]));
+
+      return {
+        id: bs.id || ('btn-' + idx),
+        _idx: idx + 1,
+        _start: start,
+        _end: end !== null ? end : (start !== null ? start + (bs.size || 0) : null),
+        _hexStart: hexStart,
+        _hexEnd: hexEnd,
+        count: bs.count || 0,
+        size: bs.size || 0,
+        firstPosBit0Write: Boolean(bs.firstPosBit0Write),
+        ownerType: bs.ownerType || '',
+        unitIds: unitIds,
+        owners: owners,
+        ownerShort: ownerShort,
+        icons: icons,
+        buttons: Array.isArray(bs.buttons) ? bs.buttons.map(function (b) {
+          return {
+            pos: b.pos || 0,
+            name: b.name || '',
+            icon: b.icon || 0,
+            cond: parseHexVal(b.cond),
+            act: parseHexVal(b.act),
+            condVar: b.condVar || 0,
+            actVar: b.actVar || 0,
+            enaStr: b.enaStr || 0,
+            reqStr: b.reqStr || 0
+          };
+        }) : [],
+        _search: searchStr,
+        _whole: wholeTokens,
+        r: bs.r !== undefined ? bs.r : 'R',
+        w: bs.w !== undefined ? bs.w : '?',
+        perm: bs.perm || 'RW*',
+        v: state.isFull ? (bs.v !== undefined ? bs.v : (bs.V !== undefined ? bs.V : '')) : ''
+      };
+    });
+    // Function address -> every button that uses it (set order, button order)
+    state.fnUses = new Map();
+    state.buttonSetById = new Map();
+    for (var bsi = 0; bsi < state.buttonSets.length; bsi++) {
+      var bsItem = state.buttonSets[bsi];
+      state.buttonSetById.set(bsItem.id, bsItem);
+      for (var bti = 0; bti < bsItem.buttons.length; bti++) {
+        var btn = bsItem.buttons[bti];
+        var slots = [btn.cond, btn.act];
+        for (var sl = 0; sl < slots.length; sl++) {
+          if (slots[sl] === null) continue;
+          if (!state.fnUses.has(slots[sl])) state.fnUses.set(slots[sl], []);
+          state.fnUses.get(slots[sl]).push({ bs: bsItem, btn: btn });
+        }
+      }
+    }
+
+    var rawRows = Array.isArray(data.rows) ? data.rows : [];
+    state.rows = rawRows.map(function (row, idx) {
+      var addrNum = parseHexVal(row.a);
+      var offNum = parseOffsetVal(row.o);
+      var natOff = parseOffsetVal(row.nativeOffset);
+      var aka = Array.isArray(row.aka) ? row.aka.filter(Boolean) : [];
+      var vals = Array.isArray(row.vals) ? row.vals : [];
+      var n = row.n || '';
+      var ko = row.ko || '';
+      var primary = n || ko || '';
+      var secondary = (n && ko && n !== ko) ? ko : '';
+      var r = row.r || '';
+      var w = row.w || '';
+      var v = state.isFull ? (row.v || '') : '';
+      var l = row.l || '';
+      var g = row.g || '';
+      var sg = row.sg || '';
+      var dat = row.dat || '';
+      var euddbSrc = state.isFull ? (row.euddbSrc || (row.k === 'legacy-unsupported' ? 'euddb-only' : 'both')) : '';
+      var euddbType = state.isFull ? (row.euddbType || '') : '';
+      var k = row.k || 'unknown';
+      var tot = Number(row.tot) || 0;
+      var s = Number(row.s) || 0;
+      var c = Number(row.c) || 1;
+      var stride = Number(row.st) || 0;
+      var sortSize = tot > 0 ? tot : (c > 1 && (stride === 0 || stride === s) ? s * c : s);
+
+      var valTexts = [];
+      for (var vi = 0; vi < vals.length; vi++) {
+        var item = vals[vi];
+        if (Array.isArray(item)) {
+          valTexts.push(String(item[0] !== undefined ? item[0] : ''), String(item[1] !== undefined ? item[1] : ''));
+        } else if (item && typeof item === 'object') {
+          valTexts.push(String(item.value !== undefined ? item.value : (item.val || '')), String(item.desc || item.label || item.meaning || ''));
+        }
+      }
+
+      var hexStr = addrNum !== null ? fmtHex(addrNum) : '';
+      var offHex = offNum !== null ? fmtOffset(offNum) : '';
+      var groupName = state.groupMap.get(g) || '';
+      var datMeta = dat ? state.datMap.get(dat) : null;
+      var rawProbe = (row.probe && typeof row.probe === 'object') ? row.probe : null;
+      var probe = state.isFull ? rawProbe : null;
+      var probeMeta = probe && probe.cls ? probeMetaFor(probe, derivePerm(row)) : null;
+      var ptr = (row.ptr && typeof row.ptr === 'object') ? row.ptr : null;
+
+      var initVal = row.init || (rawProbe && rawProbe.init) || '';
+      var cleanZero = Boolean(row.cleanZero || (rawProbe && rawProbe.cls === 'clean-zero'));
+      var unionGuard = Boolean(row.unionGuard);
+      var perm = derivePerm(row);
+      var permRank = (PERM_META[perm] && PERM_META[perm].rank) || 0;
+
+      var ptrKeywords = '';
+      if (ptr) {
+        ptrKeywords = [
+          'ptr', '포인터', ptr.kind || '', ptr.target || '',
+          ptr.target ? ('→' + ptr.target) : '',
+          ptr.kind === 'object' ? '객체 포인터' : '데이터 포인터',
+          ptr.dyn ? '동적 힙' : ''
+        ].join(' ');
+      }
+
+      var nonEngine = Boolean(row.nonEngine);
+      var warn = (row.warn && typeof row.warn === 'object' && row.warn.msg) ? row.warn : null;
+      var spanEnd = row.spanEnd || '';
+      var spanBytes = Number(row.spanBytes) || 0;
+      var tech = state.isFull ? (row.tech || '') : '';
+      var detail = (row.detail && typeof row.detail === 'object') ? row.detail : null;
+      var internal = (state.isFull && row.internal && typeof row.internal === 'object') ? row.internal : null;
+
+      var detailTexts = [];
+      if (detail) {
+        if (detail.summary) detailTexts.push(detail.summary);
+        if (Array.isArray(detail.behavior)) detailTexts.push(detail.behavior.join(' '));
+        if (Array.isArray(detail.caveats)) detailTexts.push(detail.caveats.join(' '));
+        if (Array.isArray(detail.uses)) detailTexts.push(detail.uses.join(' '));
+        if (detail.table && Array.isArray(detail.table.rows)) {
+          for (var dti = 0; dti < detail.table.rows.length; dti++) {
+            var dtr = detail.table.rows[dti];
+            if (Array.isArray(dtr)) detailTexts.push(dtr.join(' '));
+          }
+        }
+      }
+
+      // Exact 4-way mutually exclusive category partition
+      var cat;
+      if (k === 'unsupported' || k === 'legacy-unsupported' || perm === 'N/A') cat = 'unsupported';
+      else if (k === 'undefined') cat = 'undefined';
+      else if (nonEngine || perm === 'VAR' || perm === 'DMY' || perm === 'FIX' || r === 'r') cat = 'non-engine';
+      else cat = 'game';
+
+      var searchParts = [
+        row.id || '', row.a || '', hexStr, offHex, perm, initVal,
+        n, ko, aka.join(' '), state.isFull ? (row.scrlang || '') : '',
+        sg, sg && offHex ? (sg + offHex) : '',
+        dat, datMeta ? datMeta.ko : '',
+        g, groupName,
+        KIND_LABEL[k] || '',
+        CAT_LABEL[cat] || '',
+        warn ? ((warn.type === 'bug' ? 'SC:R 버그 ' : warnLabel(warn) + ' ') + warn.msg) : '',
+        row.note || '', row.info || '', row.accessNote || '',
+        detailTexts.join(' '),
+        tech,
+        state.isFull ? (EUDDB_LABEL[euddbSrc] || '') : '',
+        state.isFull ? euddbType : '',
+        ptrKeywords,
+        probe ? (probe.note || '') : '',
+        probeMeta ? probeMeta.label : '',
+        (cleanZero && perm !== 'DMY') ? '변수 저장용 clean-zero' : '',
+        valTexts.join(' ')
+      ];
+
+      var vRank = (!state.isFull || !v) ? 0 : (v === 'rwe' ? 5 : (v === 'rw' ? 4 : (v.indexOf('e') !== -1 ? 3 : (v.length === 2 ? 3 : 2))));
+
+      var obj = {
+        id: row.id || ('row-' + idx),
+        a: row.a || '',
+        s: s,
+        c: c,
+        st: stride,
+        tot: tot,
+        spanEnd: spanEnd,
+        spanBytes: spanBytes,
+        g: g,
+        sg: sg,
+        dat: dat,
+        euddbSrc: euddbSrc,
+        o: row.o,
+        n: n,
+        ko: ko,
+        aka: aka,
+        k: k,
+        r: r,
+        w: w,
+        perm: perm,
+        v: v,
+        l: l,
+        init: initVal,
+        cleanZero: cleanZero,
+        unionGuard: unionGuard,
+        note: row.note || '',
+        tech: tech,
+        detail: detail,
+        internal: internal,
+        info: row.info || '',
+        vals: vals,
+        accessNote: row.accessNote || '',
+        euddbType: euddbType,
+        scrlang: state.isFull ? (row.scrlang || '') : '',
+        maps: state.isFull ? (Number(row.maps) || 0) : 0,
+        nativeOnly: Boolean(row.nativeOnly),
+        nativeOffset: row.nativeOffset,
+        nonEngine: nonEngine,
+        warn: warn,
+        probe: probe,
+        ptr: ptr,
+
+        _idx: idx,
+        _cat: cat,
+        _addr: addrNum,
+        _hex: hexStr,
+        _offset: offNum,
+        _nativeOffset: natOff,
+        _sortSize: sortSize,
+        _permRank: permRank,
+        _vRank: vRank,
+        _primary: primary,
+        _secondary: secondary,
+        _groupName: groupName,
+        _search: searchParts.join('\n').toLowerCase()
+      };
+
+      state.rowById.set(obj.id, obj);
+      return obj;
+    });
+  }
+
+  /* Smart Query Parser */
+  function parseSearchQuery(raw) {
+    var q = (raw || '').trim();
+    if (!q) return { type: 'empty', raw: '' };
+
+    var mStruct = /^([a-zA-Z]+)\s*\+\s*(?:0x)?([0-9a-fA-F]+)h?$/.exec(q);
+    if (mStruct) {
+      var st = state.structLowerMap.get(mStruct[1].toLowerCase());
+      if (st) {
+        var off = parseInt(mStruct[2], 16);
+        var addr = st._base !== null ? st._base + off : null;
+        return { type: 'struct-offset', raw: q, struct: st, offset: off, addr: addr };
+      }
+    }
+
+    var mOff = /^\+\s*(?:0x)?([0-9a-fA-F]{1,5})h?$/.exec(q);
+    if (mOff) {
+      return { type: 'bare-offset', raw: q, offset: parseInt(mOff[1], 16) };
+    }
+
+    var mEpdHex = /^epd\s*\(\s*(?:0x([0-9a-fA-F]{1,8})|([0-9a-fA-F]{5,8})h)\s*\)$/i.exec(q);
+    if (mEpdHex) {
+      return { type: 'address', raw: q, addr: parseInt(mEpdHex[1] || mEpdHex[2], 16), source: 'epd-addr' };
+    }
+
+    var mEpdBareHex = /^epd\s*\(\s*([0-9a-fA-F]{6,8})\s*\)$/i.exec(q);
+    if (mEpdBareHex && /[a-fA-F]/.test(mEpdBareHex[1])) {
+      var bhAddr = parseInt(mEpdBareHex[1], 16);
+      if (bhAddr >= 0x100000 && bhAddr <= 0x20000000) {
+        return { type: 'address', raw: q, addr: bhAddr, source: 'epd-addr' };
+      }
+    }
+
+    var mEpdNum = /^epd\s*(?:\(\s*([+-]?\d+)\s*\)|[\s:]+([+-]?\d+))$/i.exec(q);
+    if (mEpdNum) {
+      var rawNum = parseInt(mEpdNum[1] || mEpdNum[2], 10);
+      if (Number.isFinite(rawNum)) {
+        var epdVal = rawNum > 0x80000000 ? (rawNum | 0) : rawNum;
+        var calcAddr = fromEpd(epdVal);
+        if (calcAddr >= 0 && calcAddr <= 0xFFFFFFFF) {
+          return { type: 'address', raw: q, addr: calcAddr, fromEpd: epdVal, source: 'epd' };
+        }
+      }
+    }
+
+    var mNegEpd = /^(-\d{1,9})$/.exec(q);
+    if (mNegEpd) {
+      var negEpd = parseInt(mNegEpd[1], 10);
+      var negAddr = fromEpd(negEpd);
+      if (negAddr >= 0 && negAddr <= 0xFFFFFFFF) {
+        return { type: 'address', raw: q, addr: negAddr, fromEpd: negEpd, source: 'epd' };
+      }
+    }
+
+    var mHex = /^(?:0x([0-9a-fA-F]{1,8})|([0-9a-fA-F]{1,8})h)$/i.exec(q);
+    if (mHex) {
+      var hx = parseInt(mHex[1] || mHex[2], 16);
+      if (hx >= 0x100000) return { type: 'address', raw: q, addr: hx, source: 'hex' };
+      return { type: 'hex-small', raw: q, val: hx };
+    }
+
+    if (/^\d{7,10}$/.test(q)) {
+      var dec = parseInt(q, 10);
+      if (dec >= 0x100000 && dec <= 0x7FFFFFFF) {
+        return { type: 'address', raw: q, addr: dec, source: 'dec' };
+      }
+    }
+
+    if (/^[0-9a-fA-F]{6,8}$/.test(q) && /[0-9]/.test(q)) {
+      var bare = parseInt(q, 16);
+      if (bare >= 0x100000 && bare <= 0x20000000) {
+        return { type: 'address', raw: q, addr: bare, source: 'hex' };
+      }
+    }
+
+    var tokens = q.toLowerCase().split(/\s+/).filter(Boolean);
+    // v3.23: a bare decimal number (up to 6 digits) also searches the EPD numbers
+    if (/^\d{1,6}$/.test(q)) return { type: 'text', raw: q, tokens: tokens, epd: parseInt(q, 10) };
+    return { type: 'text', raw: q, tokens: tokens };
+  }
+
+  // v3.23 search relevance: 1 address / EPD, 2 a name equals the query, 3 a name starts with it, 4 a name holds it, 5 the rest
+  function searchRank(row, pq) {
+    if (pq.type === 'address' || pq.type === 'struct-offset' || pq.type === 'bare-offset') return 1;
+    if (pq.epd !== undefined && row._addr !== null && matchRowAddress(row, fromEpd(pq.epd))) return 1;
+    var q = String(pq.raw || '').toLowerCase().trim();
+    var names = [row.n, row.ko].concat(row.aka || []).filter(Boolean).map(function (x) { return String(x).toLowerCase(); });
+    if (names.some(function (x) { return x === q; })) return 2;
+    if (names.some(function (x) { return x.indexOf(q) === 0; })) return 3;
+    if (names.some(function (x) { return x.indexOf(q) !== -1; })) return 4;
+    return 5;
+  }
+
+  function matchRowAddress(row, targetAddr) {
+    if (row._addr === null) return null;
+    var start = row._addr;
+    var s = row.s || row.tot || 1;
+    var c = Math.max(1, row.c || 1);
+    var st = row.st || 0;
+
+    if (c <= 1) {
+      var len = Math.max(s, row.tot || 0);
+      if (targetAddr >= start && targetAddr < start + len) {
+        return { exact: targetAddr === start, index: null, offset: targetAddr - start };
+      }
+      return null;
+    }
+
+    var stride = st > 0 ? st : s;
+    var end = start + (c - 1) * stride + s;
+    if (targetAddr >= start && targetAddr < end) {
+      var delta = targetAddr - start;
+      var idx = Math.floor(delta / stride);
+      var inElem = delta % stride;
+      if (idx < c && inElem < s) {
+        return { exact: targetAddr === start, index: idx, offset: inElem };
+      }
+    }
+    return null;
+  }
+
+  function matchStructAddress(targetAddr) {
+    var structs = state.data && state.data.structs ? state.data.structs : [];
+    for (var i = 0; i < structs.length; i++) {
+      var st = structs[i];
+      if (st._base === null || !st.stride) continue;
+      var totalLen = st.stride * Math.max(1, st.items || 1);
+      if (targetAddr >= st._base && targetAddr < st._base + totalLen) {
+        var delta = targetAddr - st._base;
+        return { struct: st, index: Math.floor(delta / st.stride), offset: delta % st.stride };
+      }
+    }
+    return null;
+  }
+
+  function matchButtonSetAddress(targetAddr) {
+    for (var i = 0; i < state.buttonSets.length; i++) {
+      var bs = state.buttonSets[i];
+      if (bs._start === null || bs._end === null) continue;
+      if (targetAddr >= bs._start && targetAddr < bs._end) {
+        var delta = targetAddr - bs._start;
+        var btnIdx = Math.floor(delta / 20);
+        var btnOff = delta % 20;
+        var fieldLabel = '';
+        if (btnOff < 2) fieldLabel = '위치 (Position)';
+        else if (btnOff < 4) fieldLabel = '아이콘 프레임 (Icon)';
+        else if (btnOff < 16) fieldLabel = '조건·액션 함수 포인터 · 인자';
+        else if (btnOff < 18) fieldLabel = '툴팁 문자열 (Tooltip)';
+        else fieldLabel = '툴팁 보조값 (Tooltip Aux)';
+        return { bs: bs, btnIdx: btnIdx, btnOff: btnOff, fieldLabel: fieldLabel };
+      }
+    }
+    return null;
+  }
+
+  function matchButtonSetsByText(tokens) {
+    if (!tokens || tokens.length === 0) return [];
+    var hits = [];
+    for (var i = 0; i < state.buttonSets.length; i++) {
+      var bs = state.buttonSets[i];
+      var ok = true;
+      for (var t = 0; t < tokens.length; t++) {
+        if (!bs._whole.has(tokens[t]) && bs._search.indexOf(tokens[t]) === -1) {
+          ok = false;
+          break;
+        }
+      }
+      if (ok) hits.push(bs);
+    }
+    return hits;
+  }
+
+  /* Button sets & button / unit-info functions (row-detail modals only; the dictionary search does not look here) */
+  var FN_KIND_ROW = { button: 'buttons-sets-summary', unitinfo: 'eud-5193a0' };
+  var FN_USE_LABEL = { cond: '조건', act: '액션', check: '갱신 검사', display: '표시 갱신' };
+
+  // Button modal filter, set list: an address hits the set it lies in; text compares names (no address substrings)
+  function matchButtonSetsQuery(pq) {
+    if (pq.type === 'address') {
+      var hit = matchButtonSetAddress(pq.addr);
+      return hit ? [hit.bs] : [];
+    }
+    if (pq.type === 'text') return matchButtonSetsByText(pq.tokens);
+    return [];
+  }
+
+  // Button modal filter, function list: an address hits only its own function; text compares the address
+  // text (0x4233, 4233f0) and the button names
+  function matchFunctionsQuery(pq) {
+    var out = [];
+    var tokens = pq.type !== 'address' && pq.raw ? pq.raw.toLowerCase().split(/\s+/).filter(Boolean) : null;
+    for (var i = 0; i < state.fnList.length; i++) {
+      var fn = state.fnList[i];
+      if (pq.type === 'address') {
+        if (fn.addr === pq.addr) out.push(fn);
+        continue;
+      }
+      if (!tokens || tokens.length === 0) continue;
+      var ok = true;
+      for (var t = 0; t < tokens.length; t++) {
+        var tok = tokens[t].replace(/^0x/, '').replace(/h$/, '');
+        if (!tok || fn._search.indexOf(tok) === -1) {
+          ok = false;
+          break;
+        }
+      }
+      if (ok) out.push(fn);
+    }
+    return out;
+  }
+
+  // Lead names for a function: the 1-3 most used button names + '외 N'
+  function fnLeadNames(fn) {
+    var names = fn.names || [];
+    var shown = names.slice(0, 3).map(function (p) { return p[0]; }).join(' · ');
+    return names.length > 3 ? shown + ' 외 ' + (names.length - 3) : shown;
+  }
+
+  // Lead units for a unit-info function: named units first, 1-3 + '외 N' (unnamed units read '유닛 ID')
+  function unitLeadNames(units) {
+    var named = [];
+    var unnamed = [];
+    for (var i = 0; i < units.length; i++) {
+      if (units[i][1]) named.push(units[i][1]);
+      else unnamed.push('유닛 ' + units[i][0]);
+    }
+    var all = named.concat(unnamed);
+    var shown = all.slice(0, 3).join(' · ');
+    return all.length > 3 ? shown + ' 외 ' + (all.length - 3) : shown;
+  }
+
+  function fmtHitLabel(hit) {
+    if (!hit) return '';
+    if (hit.exact) return '정확 일치';
+    if (hit.index !== null) {
+      return hit.offset > 0 ? '[' + hit.index + ']+' + hit.offset + 'B' : '[' + hit.index + ']';
+    }
+    return '+' + hit.offset + 'B';
+  }
+
+  /* Orthogonal Filter Snapshots & Pure Matching */
+  function snapshotFilters() {
+    return {
+      cats: new Set(state.cats),
+      perms: new Set(state.perms),
+      storageOnly: state.storageOnly,
+      cautionOnly: state.cautionOnly,
+      effectOnly: state.effectOnly,
+      dynOnly: state.dynOnly,
+      unverifiedOnly: state.unverifiedOnly,
+      ptrFilter: state.ptrFilter,
+      minSize: state.minSize,
+      syncFilter: state.syncFilter,
+      euddbFilter: state.euddbFilter
+    };
+  }
+
+  function cloneFilters(f) {
+    return {
+      cats: new Set(f.cats),
+      perms: new Set(f.perms),
+      storageOnly: f.storageOnly,
+      cautionOnly: Boolean(f.cautionOnly),
+      effectOnly: f.effectOnly,
+      dynOnly: f.dynOnly,
+      unverifiedOnly: Boolean(f.unverifiedOnly),
+      ptrFilter: f.ptrFilter,
+      minSize: f.minSize,
+      syncFilter: f.syncFilter,
+      euddbFilter: f.euddbFilter
+    };
+  }
+
+  function defaultFiltersForScope(navType) {
+    return {
+      cats: navType === 'all' ? new Set(['game']) : new Set(),
+      perms: new Set(),
+      storageOnly: false,
+      cautionOnly: false,
+      effectOnly: false,
+      dynOnly: false,
+      unverifiedOnly: false,
+      ptrFilter: 'all',
+      minSize: 0,
+      syncFilter: 'all',
+      euddbFilter: 'all'
+    };
+  }
+
+  function hasOnlyNoExtraFilters() {
+    return (
+      state.perms.size === 0 &&
+      !state.storageOnly &&
+      !state.cautionOnly &&
+      !state.effectOnly &&
+      !state.dynOnly &&
+      !state.unverifiedOnly &&
+      state.ptrFilter === 'all' &&
+      state.minSize === 0 &&
+      state.syncFilter === 'all' &&
+      state.euddbFilter === 'all'
+    );
+  }
+
+  function matchesScope(row) {
+    if (state.navType === 'group') return row.g === state.navId;
+    if (state.navType === 'struct') return row.sg === state.navId;
+    if (state.navType === 'dat') return row.dat === state.navId;
+    return true;
+  }
+
+  function matchesPermFilterKey(row, key) {
+    if (key === 'RO') return row.perm === 'RO' || row.perm === 'RO!';
+    return row.perm === key;
+  }
+
+  function isCautionRow(row) {
+    return Boolean(row.warn) || row.perm === 'RO!' || Boolean(
+      row.probe && (
+        row.probe.cls === 'crash-write' ||
+        row.probe.cls === 'quirk-clear' ||
+        row.probe.cls === 'engine-live'
+      )
+    );
+  }
+
+  function matchesFiltersWith(row, f) {
+    if (f.cats.size > 0 && !f.cats.has(row._cat)) return false;
+
+    if (f.perms.size > 0) {
+      var permOk = false;
+      f.perms.forEach(function (k) {
+        if (!permOk && matchesPermFilterKey(row, k)) permOk = true;
+      });
+      if (!permOk) return false;
+    }
+
+    if (f.storageOnly && (!row.cleanZero || row.perm === 'DMY')) return false;
+    if (f.cautionOnly && !isCautionRow(row)) return false;
+    if (f.effectOnly && (!state.isFull || row.v.indexOf('e') === -1)) return false;
+    if (f.dynOnly && (!state.isFull || !(row.probe && row.probe.dyn))) return false;
+    if (f.unverifiedOnly && !(state.isFull && row.internal && Array.isArray(row.internal.unverified) && row.internal.unverified.length > 0)) return false;
+
+    if (f.ptrFilter !== 'all') {
+      if (f.ptrFilter === 'any' && !row.ptr) return false;
+      if (f.ptrFilter === 'object' && !(row.ptr && row.ptr.kind === 'object')) return false;
+      if (f.ptrFilter === 'data' && !(row.ptr && row.ptr.kind === 'data')) return false;
+      if (f.ptrFilter === 'dyn' && !(row.ptr && row.ptr.dyn)) return false;
+    }
+
+    if (f.minSize > 0 && row._sortSize < f.minSize) return false;
+    if (f.syncFilter !== 'all' && row.l !== f.syncFilter) return false;
+    if (state.isFull && f.euddbFilter !== 'all' && row.euddbSrc !== f.euddbFilter) return false;
+
+    return true;
+  }
+
+  function applyQueryToRow(row, pq, hitMeta, trackAka) {
+    if (pq.type === 'empty') return true;
+
+    if (pq.type === 'address') {
+      // Button function addresses only move the tab count; unit-info function addresses tag the 0x5193A0 row
+      var fnHit = state.fnWhitelistMap.get(pq.addr);
+      if (fnHit && fnHit.kind === 'unitinfo' && FN_KIND_ROW.unitinfo === row.id) {
+        if (hitMeta) hitMeta.set(row.id, '유닛 정보 함수 값');
+        return true;
+      }
+      if (row.id === 'buttons-sets-summary') {
+        var bsh = matchButtonSetAddress(pq.addr);
+        if (bsh) {
+          if (hitMeta) hitMeta.set(row.id, '셋 #' + bsh.bs._idx + ' · 버튼[' + bsh.btnIdx + ']' + fmtOffset(bsh.btnOff));
+          return true;
+        }
+        return false;
+      }
+      var m = matchRowAddress(row, pq.addr);
+      if (m) {
+        if (hitMeta) hitMeta.set(row.id, fmtHitLabel(m));
+        return true;
+      }
+      return false;
+    }
+
+    if (pq.type === 'struct-offset') {
+      if (row.sg === pq.struct.id && row._offset !== null) {
+        var fLen = Math.max(1, row.s || 1);
+        if (pq.offset >= row._offset && pq.offset < row._offset + fLen) {
+          var rem = pq.offset - row._offset;
+          if (hitMeta) hitMeta.set(row.id, rem === 0 ? '정확 일치' : '+' + rem + 'B');
+          return true;
+        }
+      }
+      if (pq.addr !== null) {
+        var am = matchRowAddress(row, pq.addr);
+        if (am) {
+          if (hitMeta) hitMeta.set(row.id, fmtHitLabel(am));
+          return true;
+        }
+      }
+      return false;
+    }
+
+    if (pq.type === 'bare-offset') {
+      if (row._offset !== null) {
+        var bLen = Math.max(1, row.s || 1);
+        if (pq.offset >= row._offset && pq.offset < row._offset + bLen) {
+          var bRem = pq.offset - row._offset;
+          if (hitMeta) hitMeta.set(row.id, bRem === 0 ? '오프셋 일치' : '+' + bRem + 'B');
+          return true;
+        }
+      }
+      return false;
+    }
+
+    if (pq.type === 'hex-small') {
+      if (row._offset !== null) {
+        var hLen = Math.max(1, row.s || 1);
+        if (pq.val >= row._offset && pq.val < row._offset + hLen) {
+          if (hitMeta) hitMeta.set(row.id, pq.val === row._offset ? '오프셋 일치' : '+' + (pq.val - row._offset) + 'B');
+          return true;
+        }
+      }
+      return row._search.indexOf(pq.raw.toLowerCase()) !== -1;
+    }
+
+    if (pq.epd !== undefined && row._addr !== null && matchRowAddress(row, fromEpd(pq.epd))) {
+      if (hitMeta) hitMeta.set(row.id, 'EPD ' + pq.epd);
+      return true;
+    }
+    for (var i = 0; i < pq.tokens.length; i++) {
+      if (row._search.indexOf(pq.tokens[i]) === -1) return false;
+    }
+    if (trackAka && row.aka.length > 0 && pq.tokens.length > 0) {
+      var primLow = (row._primary + ' ' + row._secondary).toLowerCase();
+      var allInMain = true;
+      for (var t = 0; t < pq.tokens.length; t++) {
+        if (primLow.indexOf(pq.tokens[t]) === -1) {
+          allInMain = false;
+          break;
+        }
+      }
+      if (!allInMain) {
+        for (var a = 0; a < row.aka.length; a++) {
+          if (row.aka[a].toLowerCase().indexOf(pq.tokens[0]) !== -1) {
+            state.akaMatchMap.set(row.id, row.aka[a]);
+            break;
+          }
+        }
+      }
+    }
+    return true;
+  }
+
+  function getScopeQueryRows() {
+    var pq = state.parsedQuery;
+    var out = [];
+    for (var i = 0; i < state.rows.length; i++) {
+      var r = state.rows[i];
+      if (!matchesScope(r)) continue;
+      if (!applyQueryToRow(r, pq, null, false)) continue;
+      out.push(r);
+    }
+    return out;
+  }
+
+  function isDefaultCats(cats) {
+    return cats.size === 1 && cats.has('game');
+  }
+
+  function countMatchesIn(baseRows, draft) {
+    var cnt = 0;
+    for (var i = 0; i < baseRows.length; i++) {
+      if (matchesFiltersWith(baseRows[i], draft)) cnt++;
+    }
+    return cnt;
+  }
+
+  function compareRows(a, b) {
+    var dir = state.sortDir === 'asc' ? 1 : -1;
+    var cmp = 0;
+
+    if (state.sortKey === 'addr') {
+      if (state.navType === 'struct') {
+        var ao = a._offset !== null ? a._offset : Number.MAX_SAFE_INTEGER;
+        var bo = b._offset !== null ? b._offset : Number.MAX_SAFE_INTEGER;
+        cmp = ao - bo;
+      }
+      if (cmp === 0) {
+        var aa = a._addr !== null ? a._addr : Number.MAX_SAFE_INTEGER;
+        var ba = b._addr !== null ? b._addr : Number.MAX_SAFE_INTEGER;
+        cmp = aa - ba;
+      }
+      if (cmp === 0) {
+        var ao2 = a._offset !== null ? a._offset : Number.MAX_SAFE_INTEGER;
+        var bo2 = b._offset !== null ? b._offset : Number.MAX_SAFE_INTEGER;
+        cmp = ao2 - bo2;
+      }
+    } else if (state.sortKey === 'size') {
+      cmp = a._sortSize - b._sortSize;
+    } else if (state.sortKey === 'name') {
+      var an = (a._primary || '\uFFFF').toLowerCase();
+      var bn = (b._primary || '\uFFFF').toLowerCase();
+      cmp = an < bn ? -1 : (an > bn ? 1 : 0);
+    } else if (state.sortKey === 'group') {
+      var ag = a._groupName || a.g || '\uFFFF';
+      var bg = b._groupName || b.g || '\uFFFF';
+      cmp = ag < bg ? -1 : (ag > bg ? 1 : 0);
+    } else if (state.sortKey === 'perm') {
+      cmp = a._permRank - b._permRank;
+    } else if (state.sortKey === 'v') {
+      cmp = a._vRank - b._vRank;
+    }
+
+    if (cmp !== 0) return cmp * dir;
+    var ta = a._addr !== null ? a._addr : Number.MAX_SAFE_INTEGER;
+    var tb = b._addr !== null ? b._addr : Number.MAX_SAFE_INTEGER;
+    if (ta !== tb) return ta - tb;
+    return a._idx - b._idx;
+  }
+
+  function recomputeAndRender() {
+    var pq = parseSearchQuery(state.query);
+    state.parsedQuery = pq;
+    state.hitMetaMap = new Map();
+    state.akaMatchMap = new Map();
+    state.sectionHits = computeSectionHits(pq);
+    state.bannerInfo = null;
+
+    var curFilters = snapshotFilters();
+    var hasQuery = pq.type !== 'empty';
+    var list = [];
+
+    for (var i = 0; i < state.rows.length; i++) {
+      var row = state.rows[i];
+      if (!matchesScope(row)) continue;
+      if (!matchesFiltersWith(row, curFilters)) continue;
+      if (!applyQueryToRow(row, pq, state.hitMetaMap, true)) continue;
+      list.push(row);
+    }
+
+    // Transparent Search Fallback
+    if (hasQuery && list.length === 0) {
+      var relaxed = [];
+      for (var j = 0; j < state.rows.length; j++) {
+        var r2 = state.rows[j];
+        if (!applyQueryToRow(r2, pq, state.hitMetaMap, true)) continue;
+        relaxed.push(r2);
+      }
+      if (relaxed.length > 0) {
+        list = relaxed;
+        state.bannerInfo = { kind: 'outside', count: relaxed.length };
+      } else if (pq.type === 'address' && !hasSectionHits()) {
+        var hexNeedle = pq.raw.toLowerCase().replace(/h$/, '');
+        if (hexNeedle.indexOf('0x') !== 0) hexNeedle = '0x' + hexNeedle;
+        var techIn = [];
+        var techOut = [];
+        for (var tj = 0; tj < state.rows.length; tj++) {
+          var rt = state.rows[tj];
+          var inTech = rt.tech && rt.tech.toLowerCase().indexOf(hexNeedle) !== -1;
+          var inInit = rt.init && rt.init.toLowerCase().indexOf(hexNeedle) !== -1;
+          if (!inTech && !inInit) continue;
+          state.hitMetaMap.set(rt.id, inInit ? '초기값 일치' : '근거 일치');
+          if (matchesScope(rt) && matchesFiltersWith(rt, curFilters)) techIn.push(rt);
+          else techOut.push(rt);
+        }
+        if (techIn.length > 0) {
+          list = techIn;
+        } else if (techOut.length > 0) {
+          list = techOut;
+          state.bannerInfo = { kind: 'outside', count: techOut.length };
+        }
+      }
+    } else if (hasQuery && list.length > 0 && state.cats.size === 1 && state.cats.has('game')) {
+      var allCatFilters = cloneFilters(curFilters);
+      allCatFilters.cats = new Set();
+      var extraCount = 0;
+      for (var k = 0; k < state.rows.length; k++) {
+        var r3 = state.rows[k];
+        if (r3._cat === 'game') continue;
+        if (!matchesScope(r3)) continue;
+        if (!matchesFiltersWith(r3, allCatFilters)) continue;
+        if (!applyQueryToRow(r3, pq, null, false)) continue;
+        extraCount++;
+      }
+      if (extraCount > 0) {
+        state.bannerInfo = { kind: 'extra-cats', count: extraCount };
+      }
+    }
+
+    // v3.23: while a query is on, relevance first (ties by address) unless the reader picked a sort header;
+    // clearing the query brings back the sort from before it
+    if (hasQuery && !state.sortBeforeQuery) state.sortBeforeQuery = { key: state.sortKey, dir: state.sortDir, picked: false };
+    if (!hasQuery && state.sortBeforeQuery) {
+      state.sortKey = state.sortBeforeQuery.key;
+      state.sortDir = state.sortBeforeQuery.dir;
+      state.sortBeforeQuery = null;
+    }
+    if (hasQuery && !state.sortBeforeQuery.picked) {
+      list.sort(function (a, b) { return searchRank(a, pq) - searchRank(b, pq) || compareByAddr(a, b); });
+    } else {
+      list.sort(compareRows);
+    }
+    state.filteredRows = list;
+
+    if (state.focusedId && !list.some(function (r) { return r.id === state.focusedId; })) {
+      state.focusedId = null;
+    }
+
+    renderCalcStrip();
+    updateSidebarAllCount();
+    renderFilterState();
+    renderActiveChips();
+    renderContextBar();
+    renderMobileScopeBar();
+    syncControlsSubVisibility();
+    renderSectionTabs();
+    renderActiveView();
+    updateDetailPosition();
+    updateStickyOffsets();
+  }
+
+  /* Sidebar & Unified Mobile Scope Bar / Sheet */
+  // v3.23: the rows 전체 shows: away from 전체 with no extra filter, choosing 전체 brings the default scope back
+  function allViewCount() {
+    var cats = (state.navType !== 'all' && state.cats.size === 0 && hasOnlyNoExtraFilters()) ? new Set(['game']) : state.cats;
+    var n = 0;
+    for (var i = 0; i < state.rows.length; i++) if (!cats.size || cats.has(state.rows[i]._cat)) n++;
+    return n;
+  }
+
+  function computeSidebarCounts() {
+    var groupCounts = new Map();
+    var datCounts = new Map();
+    var catTotal = 0;
+    var hasCatFilter = state.cats.size > 0;
+    for (var i = 0; i < state.rows.length; i++) {
+      var row = state.rows[i];
+      if (!hasCatFilter || state.cats.has(row._cat)) catTotal++;
+      if (row.g) groupCounts.set(row.g, (groupCounts.get(row.g) || 0) + 1);
+      if (row.dat) datCounts.set(row.dat, (datCounts.get(row.dat) || 0) + 1);
+    }
+    return { total: state.rows.length, catTotal: catTotal, groups: groupCounts, dats: datCounts };
+  }
+
+  function updateSidebarAllCount() {
+    if (!state.data || !els.navAllCount) return;
+    var catTotal = 0;
+    var hasCatFilter = state.cats.size > 0;
+    for (var i = 0; i < state.rows.length; i++) {
+      if (!hasCatFilter || state.cats.has(state.rows[i]._cat)) catTotal++;
+    }
+    els.navAllCount.textContent = allViewCount().toLocaleString();  // v3.23: what 전체 shows
+    if (els.navAll) {
+      els.navAll.title = hasCatFilter
+        ? ('전체 ' + state.rows.length.toLocaleString() + '건 중 현재 표시 ' + catTotal.toLocaleString() + '건')
+        : ('전체 ' + state.rows.length.toLocaleString() + '건');
+    }
+  }
+
+  function renderSidebar() {
+    if (!state.data) return;
+    var counts = computeSidebarCounts();
+
+    els.navAllCount.textContent = allViewCount().toLocaleString();
+    els.navAll.classList.toggle('active', state.navType === 'all');
+    els.navAll.title = state.cats.size > 0
+      ? ('전체 ' + counts.total.toLocaleString() + '건 중 현재 표시 ' + counts.catTotal.toLocaleString() + '건')
+      : ('전체 ' + counts.total.toLocaleString() + '건');
+
+    var structsHtml = '';
+    var structs = state.data.structs || [];
+    for (var i = 0; i < structs.length; i++) {
+      var st = structs[i];
+      var active = state.navType === 'struct' && state.navId === st.id;
+      structsHtml +=
+        '<button type="button" class="nav-item' + (active ? ' active' : '') + '" data-nav-type="struct" data-nav-id="' + esc(st.id) + '">' +
+          '<span class="nav-label mono">' + esc(st.name || st.id) + '</span>' +
+          '<span class="nav-count">' + esc(fmtStrideCompact(st)) + '</span>' +
+        '</button>';
+    }
+    els.navStructs.innerHTML = structsHtml;
+
+    if (state.datList.length > 0) {
+      var datsHtml = '';
+      for (var d = 0; d < state.datList.length; d++) {
+        var dat = state.datList[d];
+        var dCnt = counts.dats.get(dat.id);
+        if (dCnt === undefined) dCnt = dat.count || 0;
+        var dActive = state.navType === 'dat' && state.navId === dat.id;
+        datsHtml +=
+          '<button type="button" class="nav-item' + (dActive ? ' active' : '') + '" data-nav-type="dat" data-nav-id="' + esc(dat.id) + '" title="' + esc(dat.ko || dat.name) + '">' +
+            '<span class="nav-label mono">' + esc(dat.name || dat.id) + '</span>' +
+            '<span class="nav-count">' + dCnt.toLocaleString() + '</span>' +
+          '</button>';
+      }
+      els.navDats.innerHTML = datsHtml;
+      els.navDatsSection.hidden = false;
+    } else {
+      els.navDatsSection.hidden = true;
+    }
+
+    var groupsHtml = '';
+    var groups = state.data.groups || [];
+    for (var j = 0; j < groups.length; j++) {
+      var g = groups[j];
+      if (state.datList.length > 0 && HIDDEN_SIDEBAR_GROUPS.has(g.id)) continue;
+      var cnt = counts.groups.get(g.id) || 0;
+      var gActive = state.navType === 'group' && state.navId === g.id;
+      groupsHtml +=
+        '<button type="button" class="nav-item' + (gActive ? ' active' : '') + '" data-nav-type="group" data-nav-id="' + esc(g.id) + '">' +
+          '<span class="nav-label">' + esc(g.name) + '</span>' +
+          '<span class="nav-count">' + cnt.toLocaleString() + '</span>' +
+        '</button>';
+    }
+    els.navGroups.innerHTML = groupsHtml;
+  }
+
+  function renderMobileScopeBar() {
+    if (!els.mobileScopeBar || !state.data) return;
+    var count = state.filteredRows.length;
+    var isAll = state.navType === 'all';
+    var isStruct = state.navType === 'struct';
+    var stForBar = isStruct ? state.structMap.get(state.navId) : null;
+    var canByteMap = Boolean(isStruct && stForBar && !stForBar.noByteMap);
+    var isDat = state.navType === 'dat';
+
+    if (els.mobileScopeBack) els.mobileScopeBack.hidden = isAll;
+    if (els.mobileScopeSlash) els.mobileScopeSlash.hidden = isAll;
+    if (els.mobileViewSeg) {
+      els.mobileViewSeg.hidden = !canByteMap;
+      if (canByteMap) {
+        var vBtns = els.mobileViewSeg.querySelectorAll('[data-view]');
+        for (var vi = 0; vi < vBtns.length; vi++) {
+          var vMode = vBtns[vi].getAttribute('data-view');
+          var vAct = vMode === state.viewMode;
+          vBtns[vi].classList.toggle('active', vAct);
+          vBtns[vi].setAttribute('aria-selected', String(vAct));
+        }
+      }
+    }
+    if (els.mobileSortBtn) {
+      els.mobileSortBtn.hidden = isStruct;
+      els.mobileSortBtn.textContent = getSortButtonLabel();
+    }
+
+    var drawerHtml = '';
+    if (isAll) {
+      els.mobileScopeLabel.textContent = '전체';
+      els.mobileScopeLabel.classList.remove('mono');
+      els.mobileScopeCount.textContent = '(' + count.toLocaleString() + ')';
+      state.mobileCtxOpen = false;
+    } else if (isStruct) {
+      var st = stForBar;
+      els.mobileScopeLabel.textContent = st ? (st.name || st.id) : state.navId;
+      els.mobileScopeLabel.classList.add('mono');
+      els.mobileScopeCount.textContent = '';
+      if (st) {
+        var mParts = [];
+        if (st._base !== null) mParts.push(fmtHex(st._base));
+        if (st.nativeStride && st.nativeStride !== st.stride) {
+          mParts.push(st.stride + 'B(실제 ' + st.nativeStride + 'B)×' + (st.items || 1).toLocaleString());
+        } else {
+          mParts.push(st.stride.toLocaleString() + 'B×' + (st.items || 1).toLocaleString());
+        }
+        var sNote = st.note || '';
+        if (!sNote && st.id === 'CSprite') {
+          sNote = '논리 간격 36B · SC:R 엔진 실제 40B (+0x14 Position 8B 확장으로 이후 오프셋 +4B 이동)';
+        }
+        drawerHtml =
+          '<div class="mobile-ctx-drawer-meta">' +
+            '<span>' + esc(mParts.join(' · ')) + '</span>' +
+          '</div>' +
+          (sNote ? '<div class="mobile-ctx-drawer-note">' + esc(sNote) + '</div>' : '');
+      }
+    } else if (isDat) {
+      var dat = state.datMap.get(state.navId);
+      els.mobileScopeLabel.textContent = dat ? (dat.name || dat.id) : state.navId;
+      els.mobileScopeLabel.classList.add('mono');
+      els.mobileScopeCount.textContent = '(' + count.toLocaleString() + ')';
+      if (dat && (dat.ko || dat.items)) {
+        drawerHtml =
+          '<div class="mobile-ctx-drawer-meta">' +
+            '<span>' + esc(dat.ko || dat.name) + '</span>' +
+            (dat.items ? '<span class="muted">항목 ' + dat.items.toLocaleString() + '개</span>' : '') +
+          '</div>';
+      }
+    } else {
+      var gName = state.groupMap.get(state.navId) || state.navId;
+      els.mobileScopeLabel.textContent = gName;
+      els.mobileScopeLabel.classList.remove('mono');
+      els.mobileScopeCount.textContent = '(' + count.toLocaleString() + ')';
+      state.mobileCtxOpen = false;
+    }
+
+    if (els.mobileCtxInfoBtn) {
+      var hasInfo = Boolean(drawerHtml);
+      els.mobileCtxInfoBtn.hidden = !hasInfo;
+      els.mobileCtxInfoBtn.setAttribute('aria-expanded', String(hasInfo && state.mobileCtxOpen));
+    }
+    if (els.mobileCtxDrawer) {
+      if (drawerHtml && state.mobileCtxOpen && isMobileLayout()) {
+        els.mobileCtxDrawer.innerHTML = drawerHtml;
+        els.mobileCtxDrawer.hidden = false;
+      } else {
+        els.mobileCtxDrawer.hidden = true;
+        els.mobileCtxDrawer.innerHTML = '';
+      }
+    }
+  }
+
+  function syncControlsSubVisibility() {
+    if (!els.controlsSub) return;
+    var hasCalc = els.calcStrip && !els.calcStrip.hidden;
+    var hasChips = els.activeChips && !els.activeChips.hidden;
+    var hasDrawer = els.mobileCtxDrawer && !els.mobileCtxDrawer.hidden;
+    els.controlsSub.hidden = !(hasCalc || hasChips || hasDrawer);
+  }
+
+  function renderScopeSheet() {
+    if (!els.scopeSheetBody || !state.data) return;
+    var counts = computeSidebarCounts();
+    var html = [];
+
+    html.push(
+      '<button type="button" class="scope-all-btn' + (state.navType === 'all' ? ' active' : '') + '" data-scope-type="all" data-scope-id="">' +
+        '<span>전체 사전</span>' +
+        '<span class="mono">' + counts.catTotal.toLocaleString() + '건</span>' +
+      '</button>'
+    );
+
+    var structs = state.data.structs || [];
+    if (structs.length > 0) {
+      var sItems = '';
+      for (var i = 0; i < structs.length; i++) {
+        var st = structs[i];
+        var sAct = state.navType === 'struct' && state.navId === st.id;
+        sItems +=
+          '<button type="button" class="scope-chip' + (sAct ? ' active' : '') + '" data-scope-type="struct" data-scope-id="' + esc(st.id) + '">' +
+            '<span class="scope-chip-name mono">' + esc(st.name || st.id) + '</span>' +
+            '<span class="scope-chip-meta">' + esc(fmtStrideCompact(st)) + '</span>' +
+          '</button>';
+      }
+      html.push(
+        '<div class="scope-sec">' +
+          '<div class="scope-sec-title">구조체 (' + structs.length + ')</div>' +
+          '<div class="scope-grid">' + sItems + '</div>' +
+        '</div>'
+      );
+    }
+
+    if (state.datList.length > 0) {
+      var dItems = '';
+      for (var d = 0; d < state.datList.length; d++) {
+        var dat = state.datList[d];
+        var dCnt = counts.dats.get(dat.id);
+        if (dCnt === undefined) dCnt = dat.count || 0;
+        var dAct = state.navType === 'dat' && state.navId === dat.id;
+        dItems +=
+          '<button type="button" class="scope-chip' + (dAct ? ' active' : '') + '" data-scope-type="dat" data-scope-id="' + esc(dat.id) + '">' +
+            '<span class="scope-chip-name mono">' + esc(dat.name || dat.id) + '</span>' +
+            '<span class="scope-chip-meta">' + dCnt.toLocaleString() + '</span>' +
+          '</button>';
+      }
+      html.push(
+        '<div class="scope-sec">' +
+          '<div class="scope-sec-title">DAT 표 (' + state.datList.length + ')</div>' +
+          '<div class="scope-grid">' + dItems + '</div>' +
+        '</div>'
+      );
+    }
+
+    var groups = state.data.groups || [];
+    var visGroups = [];
+    for (var j = 0; j < groups.length; j++) {
+      if (state.datList.length > 0 && HIDDEN_SIDEBAR_GROUPS.has(groups[j].id)) continue;
+      visGroups.push(groups[j]);
+    }
+    if (visGroups.length > 0) {
+      var gItems = '';
+      for (var gIdx = 0; gIdx < visGroups.length; gIdx++) {
+        var g = visGroups[gIdx];
+        var gCnt = counts.groups.get(g.id) || 0;
+        var gAct = state.navType === 'group' && state.navId === g.id;
+        gItems +=
+          '<button type="button" class="scope-chip' + (gAct ? ' active' : '') + '" data-scope-type="group" data-scope-id="' + esc(g.id) + '">' +
+            '<span class="scope-chip-name">' + esc(g.name) + '</span>' +
+            '<span class="scope-chip-meta">' + gCnt.toLocaleString() + '</span>' +
+          '</button>';
+      }
+      html.push(
+        '<div class="scope-sec">' +
+          '<div class="scope-sec-title">분류 (' + visGroups.length + ')</div>' +
+          '<div class="scope-grid">' + gItems + '</div>' +
+        '</div>'
+      );
+    }
+
+    els.scopeSheetBody.innerHTML = html.join('');
+  }
+
+  function openScopeSheet() {
+    if (!els.scopeSheet) return;
+    renderScopeSheet();
+    els.scopeSheet.hidden = false;
+    pushOverlayEntry('scope', els.mobileScopeBtn, null);
+    syncLayoutClasses();
+    if (els.scopeSheetClose) els.scopeSheetClose.focus();
+  }
+
+  function closeScopeSheet() {
+    requestCloseOverlay('scope');
+  }
+
+  /* Calculator Strip */
+  function renderCalcStrip() {
+    var pq = state.parsedQuery;
+    var targetAddr = null;
+    if (pq.type === 'address') targetAddr = pq.addr;
+    else if (pq.type === 'struct-offset' && pq.addr !== null) targetAddr = pq.addr;
+
+    if (targetAddr === null) {
+      els.calcStrip.hidden = true;
+      els.calcStrip.innerHTML = '';
+      return;
+    }
+
+    var hex = fmtHex(targetAddr);
+    var epdInfo = toEpd(targetAddr);
+    var stHit = matchStructAddress(targetAddr);
+
+    var parts = [
+      '<span class="calc-item"><button type="button" class="copy-chip" data-copy="' + esc(hex) + '" title="주소 복사">' + esc(hex) + '</button></span>',
+      '<span class="calc-sep">&middot;</span>',
+      '<span class="calc-item"><button type="button" class="copy-chip" data-copy="' + esc(String(epdInfo.epd)) + '" title="EPD 복사">EPD ' + epdInfo.epd + '</button></span>',
+      '<span class="calc-sep">&middot;</span>',
+      '<span class="calc-item mono">+' + epdInfo.rem + 'B</span>'
+    ];
+
+    if (stHit) {
+      parts.push('<span class="calc-sep">&middot;</span>');
+      parts.push('<span class="calc-struct-hit">' + esc(stHit.struct.id + '[' + stHit.index + ']' + fmtOffset(stHit.offset)) + '</span>');
+    } else if (pq.type === 'struct-offset') {
+      parts.push('<span class="calc-sep">&middot;</span>');
+      parts.push('<span class="calc-struct-hit">' + esc(pq.struct.id + fmtOffset(pq.offset)) + '</span>');
+    }
+
+    els.calcStrip.innerHTML = parts.join('');
+    els.calcStrip.hidden = false;
+  }
+
+  /* Active Filter Chips (Single Source of Truth — 1:1 with Filter Badge) */
+  function getActiveFilterChips() {
+    var chips = [];
+    var isDefaultLandingCat = state.navType === 'all' && state.cats.size === 1 && state.cats.has('game');
+    if (state.navType === 'all' && state.cats.size === 0 && !state.autoExpandedCatsForStorage) {
+      chips.push({ key: 'cat:__all__', label: '종류: 전체' });
+    } else if (state.cats.size > 0 && !isDefaultLandingCat) {
+      var catOrder = ['game', 'non-engine', 'undefined', 'unsupported'];
+      for (var ci = 0; ci < catOrder.length; ci++) {
+        var ck = catOrder[ci];
+        if (state.cats.has(ck)) {
+          chips.push({ key: 'cat:' + ck, label: CAT_LABEL[ck] || ck });
+        }
+      }
+    }
+
+    var permOrder = ['RW', 'RW*', 'RO', 'VAR', 'DMY', 'FIX', 'N/A'];
+    for (var ai = 0; ai < permOrder.length; ai++) {
+      var ak = permOrder[ai];
+      if (state.perms.has(ak)) {
+        chips.push({ key: 'perm:' + ak, label: PERM_FILTER_LABEL[ak] || ak });
+      }
+    }
+
+    if (state.storageOnly) chips.push({ key: 'storageOnly', label: '변수 저장용 (초기값 0)' });
+    if (state.cautionOnly) chips.push({ key: 'cautionOnly', label: '주의·위험' });
+    if (state.isFull && state.effectOnly) chips.push({ key: 'effectOnly', label: '게임 효과 확인 (e)' });
+    if (state.isFull && state.dynOnly) chips.push({ key: 'dynOnly', label: '관측 중 값 변동 (실측)' });
+    if (state.isFull && state.unverifiedOnly) chips.push({ key: 'unverifiedOnly', label: '실측 대기 있음' });
+    if (state.ptrFilter !== 'all') chips.push({ key: 'ptr', label: PTR_FILTER_LABEL[state.ptrFilter] || state.ptrFilter });
+    if (state.minSize > 0) chips.push({ key: 'minSize', label: fmtMinSize(state.minSize) });
+    // The public edition says 공통 without the (확인됨) status word
+    if (state.syncFilter !== 'all') chips.push({ key: 'sync', label: (!state.isFull && state.syncFilter === 'same') ? '공통' : (SYNC_FILTER_LABEL[state.syncFilter] || state.syncFilter) });
+    if (state.isFull && state.euddbFilter !== 'all') chips.push({ key: 'euddb', label: EUDDB_LABEL[state.euddbFilter] || state.euddbFilter });
+
+    return chips;
+  }
+
+  // v3.23: a query on and no sort picked since: the list is in relevance order (ties by address)
+  function relevanceOn() {
+    return Boolean(state.sortBeforeQuery && !state.sortBeforeQuery.picked);
+  }
+
+  function compareByAddr(a, b) {
+    var aa = a._addr !== null ? a._addr : Number.MAX_SAFE_INTEGER;
+    var ba = b._addr !== null ? b._addr : Number.MAX_SAFE_INTEGER;
+    var ao = a._offset !== null ? a._offset : Number.MAX_SAFE_INTEGER;
+    var bo = b._offset !== null ? b._offset : Number.MAX_SAFE_INTEGER;
+    return (aa - ba) || (ao - bo) || compareRows(a, b);
+  }
+
+  function getSortButtonLabel() {
+    if (relevanceOn()) return '관련도';
+    var nameMap = { addr: '주소', size: '크기', name: '이름', group: '유형', perm: '권한', v: 'V' };
+    return (nameMap[state.sortKey] || '주소') + ' ' + (state.sortDir === 'asc' ? '▲' : '▼');
+  }
+
+  function renderFilterState() {
+    var count = state.filteredRows.length;
+    var chips = getActiveFilterChips();
+    var suffix = '';
+
+    if (state.navType === 'all' && !state.query && chips.length === 0 && state.cats.size === 1 && state.cats.has('game')) {
+      suffix = ' · 기본';
+    }
+
+    els.resultCount.textContent = count.toLocaleString() + '건' + suffix;
+    els.resultCount.title = state.navType === 'all'
+      ? ('전체 ' + state.rows.length.toLocaleString() + '건 중 ' + count.toLocaleString() + '건 표시')
+      : '';
+    els.searchClear.hidden = !state.query;
+    if (els.mobileSortBtn) {
+      els.mobileSortBtn.textContent = getSortButtonLabel();
+    }
+
+    var mf = chips.length;
+    els.filterBadge.textContent = String(mf);
+    els.filterBadge.hidden = mf === 0;
+    els.filterModalOpen.classList.toggle('has-filters', mf > 0);
+
+    var sortBtns = document.querySelectorAll('.sort-btn');
+    for (var j = 0; j < sortBtns.length; j++) {
+      var btn = sortBtns[j];
+      var key = btn.getAttribute('data-sort');
+      var active = key === state.sortKey && !relevanceOn();  // v3.23: no arrow while the list is in relevance order
+      btn.classList.toggle('active', active);
+      var ind = btn.querySelector('.sort-ind');
+      if (ind) ind.textContent = active ? (state.sortDir === 'asc' ? '▲' : '▼') : '';
+    }
+
+    els.addrTable.classList.toggle('struct-mode', state.navType === 'struct');
+    els.addrTable.classList.toggle('hide-group-col', state.navType !== 'all');
+  }
+
+  function renderActiveChips() {
+    var chips = getActiveFilterChips();
+    if (chips.length === 0) {
+      els.activeChips.hidden = true;
+      els.activeChips.innerHTML = '';
+      return;
+    }
+
+    var html = '';
+    for (var i = 0; i < chips.length; i++) {
+      html +=
+        '<span class="active-chip">' +
+          '<span>' + esc(chips[i].label) + '</span>' +
+          '<button type="button" class="chip-x" data-clear-filter="' + esc(chips[i].key) + '" aria-label="' + esc(chips[i].label) + ' 제거">&times;</button>' +
+        '</span>';
+    }
+    html += '<button type="button" class="link-btn" data-clear-filter="__all__">필터 지우기</button>';
+    els.activeChips.innerHTML = html;
+    els.activeChips.hidden = false;
+  }
+
+  function clearFiltersKeepingScope() {
+    var def = defaultFiltersForScope(state.navType);
+    state.cats = def.cats;
+    state.perms = def.perms;
+    state.storageOnly = false;
+    state.cautionOnly = false;
+    state.effectOnly = false;
+    state.dynOnly = false;
+    state.unverifiedOnly = false;
+    state.ptrFilter = 'all';
+    state.minSize = 0;
+    state.syncFilter = 'all';
+    state.euddbFilter = 'all';
+    if (state.autoSortForStorage) {
+      state.sortKey = 'addr';
+      state.sortDir = 'asc';
+      state.autoSortForStorage = false;
+    }
+    state.autoExpandedCatsForStorage = false;
+    recomputeAndRender();
+  }
+
+  function clearSingleFilter(key) {
+    if (key === '__all__') {
+      clearFiltersKeepingScope();
+      return;
+    }
+    if (key === 'cat:__all__') {
+      state.cats = state.navType === 'all' ? new Set(['game']) : new Set();
+      state.autoExpandedCatsForStorage = false;
+    } else if (key.indexOf('cat:') === 0) {
+      state.cats.delete(key.slice(4));
+      if (state.navType === 'all' && state.cats.size === 0) {
+        state.cats = new Set(['game']);
+      }
+      state.autoExpandedCatsForStorage = false;
+    } else if (key.indexOf('perm:') === 0) {
+      state.perms.delete(key.slice(5));
+    } else if (key === 'storageOnly') {
+      state.storageOnly = false;
+      if (state.autoExpandedCatsForStorage) {
+        if (state.cats.size === 0 && state.navType === 'all') {
+          state.cats = new Set(['game']);
+        }
+        state.autoExpandedCatsForStorage = false;
+      }
+      if (state.autoSortForStorage) {
+        state.sortKey = 'addr';
+        state.sortDir = 'asc';
+        state.autoSortForStorage = false;
+      }
+    } else if (key === 'cautionOnly') {
+      state.cautionOnly = false;
+    } else if (key === 'effectOnly') {
+      state.effectOnly = false;
+    } else if (key === 'dynOnly') {
+      state.dynOnly = false;
+    } else if (key === 'unverifiedOnly') {
+      state.unverifiedOnly = false;
+    } else if (key === 'ptr') {
+      state.ptrFilter = 'all';
+    } else if (key === 'minSize') {
+      state.minSize = 0;
+    } else if (key === 'sync') {
+      state.syncFilter = 'all';
+    } else if (key === 'euddb') {
+      state.euddbFilter = 'all';
+    }
+    recomputeAndRender();
+  }
+
+  /* Filter Modal (4 Orthogonal Sections + Live Expected Counts) */
+  function openFilterModal() {
+    state.modalDraft = snapshotFilters();
+    state.modalDraft._autoExpandedCats = state.autoExpandedCatsForStorage;
+    if (els.modalEuddbDetails) {
+      els.modalEuddbDetails.open = state.modalDraft.euddbFilter !== 'all';
+    }
+    syncModalUI();
+    els.filterModal.hidden = false;
+    pushOverlayEntry('filter', els.filterModalOpen, null);
+    syncLayoutClasses();
+    els.filterModalClose.focus();
+  }
+
+  function closeFilterModal() {
+    requestCloseOverlay('filter');
+  }
+
+  function setModalPillState(btn, isActive, count) {
+    btn.classList.toggle('active', isActive);
+    btn.classList.toggle('m-pill-zero', count === 0);
+    var cntEl = btn.querySelector('.m-cnt');
+    if (cntEl) cntEl.textContent = '(' + count.toLocaleString() + ')';
+  }
+
+  function syncModalUI() {
+    var d = state.modalDraft;
+    if (!d) return;
+
+    var baseRows = getScopeQueryRows();
+
+    // ① 종류 (explicit 전체 + multi-select)
+    var catBtns = els.filterModalBody.querySelectorAll('[data-filter-group="cats"] .m-pill');
+    for (var ci = 0; ci < catBtns.length; ci++) {
+      var cb = catBtns[ci];
+      var cv = cb.getAttribute('data-val');
+      var testCat = cloneFilters(d);
+      if (cv === '__all__') {
+        testCat.cats = new Set();
+        setModalPillState(cb, d.cats.size === 0, countMatchesIn(baseRows, testCat));
+      } else {
+        testCat.cats = new Set([cv]);
+        setModalPillState(cb, d.cats.has(cv), countMatchesIn(baseRows, testCat));
+      }
+    }
+
+    // ② 권한
+    var permBtns = els.filterModalBody.querySelectorAll('[data-filter-group="perms"] .m-pill');
+    for (var ai = 0; ai < permBtns.length; ai++) {
+      var ab = permBtns[ai];
+      var av = ab.getAttribute('data-val');
+      var testPerm = cloneFilters(d);
+      testPerm.perms = new Set([av]);
+      var permCnt = countMatchesIn(baseRows, testPerm);
+      // Default '기본' scope hides VAR/DMY/FIX/N/A rows: count them in all categories (picking one widens the scope)
+      if (permCnt === 0 && isDefaultCats(d.cats)) {
+        testPerm.cats = new Set();
+        permCnt = countMatchesIn(baseRows, testPerm);
+      }
+      setModalPillState(ab, d.perms.has(av), permCnt);
+    }
+
+    // ③ 특성 toggles
+    var featBtns = els.filterModalBody.querySelectorAll('[data-filter-group="feats"] .m-pill');
+    for (var fi = 0; fi < featBtns.length; fi++) {
+      var fb = featBtns[fi];
+      var fv = fb.getAttribute('data-val');
+      var testFeat = cloneFilters(d);
+      testFeat[fv] = true;
+      // 변수 저장용 counts over every 종류 (turning it on widens the default 기본 scope, see the click handler)
+      if (fv === 'storageOnly') testFeat.cats = new Set();
+      setModalPillState(fb, Boolean(d[fv]), countMatchesIn(baseRows, testFeat));
+    }
+
+    // ③ 포인터
+    var ptrBtns = els.filterModalBody.querySelectorAll('[data-filter-group="ptr"] .m-pill');
+    for (var pi = 0; pi < ptrBtns.length; pi++) {
+      var pb = ptrBtns[pi];
+      var pv = pb.getAttribute('data-val');
+      var testPtr = cloneFilters(d);
+      testPtr.ptrFilter = pv;
+      setModalPillState(pb, d.ptrFilter === pv, countMatchesIn(baseRows, testPtr));
+    }
+
+    // ③ 최소 크기
+    var szBtns = els.filterModalBody.querySelectorAll('[data-filter-group="minSize"] .m-pill');
+    for (var si = 0; si < szBtns.length; si++) {
+      var sb = szBtns[si];
+      var sv = parseInt(sb.getAttribute('data-val'), 10) || 0;
+      var testSz = cloneFilters(d);
+      testSz.minSize = sv;
+      setModalPillState(sb, d.minSize === sv, countMatchesIn(baseRows, testSz));
+    }
+
+    // ③ 동기화
+    var syncBtns = els.filterModalBody.querySelectorAll('[data-filter-group="sync"] .m-pill');
+    for (var sy = 0; sy < syncBtns.length; sy++) {
+      var syb = syncBtns[sy];
+      var syv = syb.getAttribute('data-val');
+      var testSync = cloneFilters(d);
+      testSync.syncFilter = syv;
+      setModalPillState(syb, d.syncFilter === syv, countMatchesIn(baseRows, testSync));
+    }
+
+    // ④ EUDDB 비교
+    var euddbOnlyCount = 0;
+    var euddbOnlyBtn = null;
+    var euddbBtns = els.filterModalBody.querySelectorAll('[data-filter-group="euddb"] .m-pill');
+    for (var ei = 0; ei < euddbBtns.length; ei++) {
+      var eb = euddbBtns[ei];
+      var ev = eb.getAttribute('data-val');
+      var testEuddb = cloneFilters(d);
+      testEuddb.euddbFilter = ev;
+      var eCnt = countMatchesIn(baseRows, testEuddb);
+      if (ev === 'euddb-only') {
+        euddbOnlyCount = eCnt;
+        euddbOnlyBtn = eb;
+      }
+      setModalPillState(eb, d.euddbFilter === ev, eCnt);
+    }
+
+    if (els.modalEuddbActiveTag) {
+      if (d.euddbFilter !== 'all') {
+        els.modalEuddbActiveTag.textContent = EUDDB_LABEL[d.euddbFilter] || d.euddbFilter;
+        els.modalEuddbActiveTag.hidden = false;
+      } else {
+        els.modalEuddbActiveTag.hidden = true;
+      }
+    }
+
+    var showHint = euddbOnlyCount === 0 && d.cats.size > 0 && !d.cats.has('unsupported');
+    if (euddbOnlyBtn) {
+      euddbOnlyBtn.disabled = showHint && d.euddbFilter !== 'euddb-only';
+    }
+    if (els.modalEuddbHint) {
+      if (showHint) {
+        els.modalEuddbHint.innerHTML =
+          "<span>※ 위 '종류'에 'SC:R 미지원' 포함 시 표시</span>" +
+          '<button type="button" class="compact-btn" id="modal-include-unsupported" style="margin-left:8px;padding:2px 8px;font-size:11px;min-height:24px;vertical-align:middle;">SC:R 미지원 포함</button>';
+        els.modalEuddbHint.hidden = false;
+      } else {
+        els.modalEuddbHint.hidden = true;
+        els.modalEuddbHint.innerHTML = '';
+      }
+    }
+
+    var totalMatch = countMatchesIn(baseRows, d);
+    els.modalMatchCount.textContent = '일치 ' + totalMatch.toLocaleString() + '건';
+    els.filterModalApply.textContent = isMobileLayout()
+      ? ('일치 ' + totalMatch.toLocaleString() + '건 적용')
+      : '적용';
+  }
+
+  function applyModalDraft() {
+    if (!state.modalDraft) return;
+    var d = state.modalDraft;
+    var wasStorage = state.storageOnly;
+    state.cats = new Set(d.cats);
+    state.perms = new Set(d.perms);
+    state.storageOnly = d.storageOnly;
+    state.cautionOnly = Boolean(d.cautionOnly);
+    state.effectOnly = state.isFull ? d.effectOnly : false;
+    state.dynOnly = state.isFull ? d.dynOnly : false;
+    state.unverifiedOnly = state.isFull ? Boolean(d.unverifiedOnly) : false;
+    state.ptrFilter = d.ptrFilter;
+    state.minSize = d.minSize;
+    state.syncFilter = d.syncFilter;
+    state.euddbFilter = state.isFull ? d.euddbFilter : 'all';
+    state.autoExpandedCatsForStorage = Boolean(d._autoExpandedCats && d.storageOnly && d.cats.size === 0);
+
+    if (state.storageOnly && !wasStorage) {
+      if (state.sortKey === 'addr' && state.sortDir === 'asc') {
+        state.sortKey = 'size';
+        state.sortDir = 'desc';
+        state.autoSortForStorage = true;
+      }
+    } else if (!state.storageOnly) {
+      state.autoExpandedCatsForStorage = false;
+      if (state.autoSortForStorage) {
+        state.sortKey = 'addr';
+        state.sortDir = 'asc';
+        state.autoSortForStorage = false;
+      }
+    }
+    state.savedScrollY = 0;
+    closeFilterModal();
+    recomputeAndRender();
+    if (!state.scrollLocked) window.scrollTo(0, 0);
+  }
+
+  /* Context Header Bar (Desktop Struct / DAT / Group — Compact Single Line) */
+  function renderContextBar() {
+    if (state.navType === 'struct') {
+      var st = state.structMap.get(state.navId);
+      if (!st) {
+        els.contextBar.hidden = true;
+        return;
+      }
+      var metaParts = [];
+      if (st._base !== null) metaParts.push(fmtHex(st._base));
+      if (st.nativeStride && st.nativeStride !== st.stride) {
+        metaParts.push(st.stride + 'B(실제 ' + st.nativeStride + 'B)×' + (st.items || 1).toLocaleString());
+      } else {
+        metaParts.push(st.stride.toLocaleString() + 'B×' + (st.items || 1).toLocaleString());
+      }
+
+      var noteText = st.note || '';
+      if (!noteText && st.id === 'CSprite') {
+        noteText = '논리 간격 36B · SC:R 엔진 실제 40B (+0x14 Position 8B 확장으로 이후 오프셋 +4B 이동)';
+      }
+
+      var viewToggleHtml = st.noByteMap
+        ? ''
+        : (
+          '<div class="segmented" role="tablist" aria-label="구조체 보기 전환">' +
+            '<button type="button" class="segmented-btn' + (state.viewMode === 'table' ? ' active' : '') + '" data-view="table" role="tab" aria-selected="' + (state.viewMode === 'table') + '">표 보기</button>' +
+            '<button type="button" class="segmented-btn' + (state.viewMode === 'bytemap' ? ' active' : '') + '" data-view="bytemap" role="tab" aria-selected="' + (state.viewMode === 'bytemap') + '">바이트 배치도</button>' +
+          '</div>'
+        );
+
+      els.contextBar.innerHTML =
+        '<div class="context-info">' +
+          '<div class="context-title-line">' +
+            '<span class="context-title mono">' + esc(st.name || st.id) + '</span>' +
+            '<span class="context-meta">' + esc(metaParts.join(' · ')) + '</span>' +
+            (noteText ? '<span class="context-note" title="' + esc(noteText) + '">' + esc(noteText) + '</span>' : '') +
+          '</div>' +
+        '</div>' +
+        viewToggleHtml;
+      els.contextBar.hidden = false;
+      return;
+    }
+
+    if (state.navType === 'dat') {
+      var dat = state.datMap.get(state.navId);
+      var dName = dat ? (dat.name || dat.id) : state.navId;
+      var dKo = dat && dat.ko ? dat.ko : '';
+      var dMeta = state.filteredRows.length.toLocaleString() + '개 필드' +
+        (dat && dat.items ? (' · 항목 ' + dat.items.toLocaleString() + '개') : '');
+      els.contextBar.innerHTML =
+        '<div class="context-info">' +
+          '<div class="context-title-line">' +
+            '<span class="context-title mono">' + esc(dName) + '</span>' +
+            (dKo ? '<span class="context-note">' + esc(dKo) + '</span>' : '') +
+            '<span class="context-meta">' + esc(dMeta) + '</span>' +
+          '</div>' +
+        '</div>';
+      els.contextBar.hidden = false;
+      return;
+    }
+
+    if (state.navType === 'group') {
+      var gName = state.groupMap.get(state.navId) || state.navId;
+      els.contextBar.innerHTML =
+        '<div class="context-info">' +
+          '<div class="context-title-line">' +
+            '<span class="context-title">' + esc(gName) + '</span>' +
+            '<span class="context-meta">' + state.filteredRows.length.toLocaleString() + '건</span>' +
+          '</div>' +
+        '</div>';
+      els.contextBar.hidden = false;
+      return;
+    }
+
+    els.contextBar.hidden = true;
+    els.contextBar.innerHTML = '';
+  }
+
+  /* Sections: PC header tabs (EUD Dictionary · Triggers), mobile section name + sheet */
+  function getSection(id) {
+    for (var i = 0; i < SECTIONS.length; i++) {
+      if (SECTIONS[i].id === id) return SECTIONS[i];
+    }
+    return null;
+  }
+
+  function computeSectionHits(pq) {
+    var hits = {};
+    if (!pq || pq.type === 'empty') return hits;
+    for (var i = 0; i < SECTIONS.length; i++) {
+      var sec = SECTIONS[i];
+      if (!sec.match || sec.ownFilterOnly) continue;
+      var n = sec.match(pq, false).length;
+      if (n > 0) hits[sec.id] = n;
+    }
+    return hits;
+  }
+
+  function hasSectionHits() {
+    for (var k in state.sectionHits) {
+      if (Object.prototype.hasOwnProperty.call(state.sectionHits, k) && state.sectionHits[k] > 0) return true;
+    }
+    return false;
+  }
+
+  function renderSectionTabs() {
+    if (!els.sectionTabs) return;
+    var cur = getSection(state.section) || SECTIONS[0];
+    if (els.sectionSwitchLabel) els.sectionSwitchLabel.textContent = cur.label;
+    // One section (the dictionary) = no tab row at all
+    var single = SECTIONS.length < 2;
+    document.documentElement.classList.toggle('no-section-tabs', single);
+    els.sectionTabs.hidden = single;
+    if (single) {
+      els.sectionTabs.innerHTML = '';
+      return;
+    }
+    // Tabs carry the section name only (no counts); the mobile header hides them and uses the section sheet
+    var html = '';
+    for (var i = 0; i < SECTIONS.length; i++) {
+      var sec = SECTIONS[i];
+      var active = state.section === sec.id;
+      html +=
+        '<button type="button" class="section-tab" role="tab" data-section="' + esc(sec.id) + '"' +
+        ' aria-selected="' + active + '">' +
+          '<span class="section-tab-label">' + esc(sec.label) + '</span>' +
+        '</button>';
+    }
+    els.sectionTabs.innerHTML = html;
+  }
+
+  function dictSectionSummary() {
+    var n = state.data && Array.isArray(state.data.rows) ? state.data.rows.length : 0;
+    return '주소 ' + n.toLocaleString() + ' · 구조체 · DAT 표';
+  }
+
+  function renderSectionSheet() {
+    if (!els.sectionSheetBody) return;
+    var html = '';
+    for (var i = 0; i < SECTIONS.length; i++) {
+      var sec = SECTIONS[i];
+      var on = state.section === sec.id;
+      html +=
+        '<button type="button" class="section-sheet-item' + (on ? ' active' : '') + '" data-pick-section="' + esc(sec.id) + '"' +
+        (on ? ' aria-current="true"' : '') + '>' +
+          '<span class="section-sheet-text">' +
+            '<span class="section-sheet-name">' + esc(sec.label) + '</span>' +
+            (sec.summary ? '<span class="section-sheet-sum">' + esc(sec.summary()) + '</span>' : '') +
+          '</span>' +
+          (on
+            ? '<svg class="section-sheet-check" width="18" height="18" viewBox="0 0 16 16" fill="none" aria-hidden="true">' +
+                '<path d="M3.2 8.4l3.1 3.1 6.5-6.8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>' +
+              '</svg>'
+            : '') +
+        '</button>';
+    }
+    els.sectionSheetBody.innerHTML = html;
+  }
+
+  function openSectionSheet() {
+    if (!els.sectionSheet) return;
+    renderSectionSheet();
+    els.sectionSheet.hidden = false;
+    pushOverlayEntry('section', els.sectionSwitch, null);
+    syncLayoutClasses();
+    var curBtn = els.sectionSheetBody.querySelector('.section-sheet-item.active');
+    if (curBtn) curBtn.focus();
+  }
+
+  function closeSectionSheet() {
+    requestCloseOverlay('section');
+  }
+
+  // The sheet's own history entry becomes the new section's, so one back returns to the section before
+  function pickSectionFromSheet(id) {
+    if (id === state.section) {
+      closeSectionSheet();
+      return;
+    }
+    var top = state.overlayStack.length > 0 ? state.overlayStack[state.overlayStack.length - 1] : null;
+    var reuse = Boolean(top && top.type === 'section' && top.pushed);
+    closeOverlayDirect('section', false);
+    openSectionFromTab(id, reuse);
+  }
+
+  function buildSectionPanes() {
+    state.sectionPanes = {};
+    var anchor = els.appShell;
+    for (var i = 0; i < SECTIONS.length; i++) {
+      var sec = SECTIONS[i];
+      if (!sec.render) continue;
+      var pane = document.createElement('main');
+      pane.className = 'section-pane';
+      pane.id = 'section-' + sec.id;
+      pane.setAttribute('data-section', sec.id);
+      pane.hidden = true;
+      pane.innerHTML =
+        (sec.sidebar ? '<aside class="sec-side" aria-label="' + esc(sec.label) + '"><nav class="sidebar-nav"><div class="nav-list"></div></nav></aside><div class="sec-main">' : '') +
+        '<div class="section-bar">' +
+          (sec.match
+            ? '<input type="search" class="btnsets-filter section-filter" data-section-filter="' + esc(sec.id) + '"' +
+              ' placeholder="필터" aria-label="' + esc(sec.filterLabel || sec.label) + '" autocomplete="off" spellcheck="false">'
+            : '') +
+          '<span class="result-count section-count"></span>' +
+          '<span class="section-bar-extra"></span>' +
+        '</div>' +
+        '<div class="section-body"></div>' +
+        '<div class="btnsets-more-bar section-more" hidden>' +
+          '<button type="button" class="compact-btn" data-section-more="' + esc(sec.id) + '">더 보기</button>' +
+        '</div>' +
+        (sec.sidebar ? '</div>' : '');
+      if (sec.sidebar) pane.classList.add('has-side');
+      anchor.parentNode.insertBefore(pane, anchor.nextSibling);
+      anchor = pane;
+      state.sectionPanes[sec.id] = {
+        pane: pane,
+        filter: pane.querySelector('.section-filter'),
+        count: pane.querySelector('.section-count'),
+        body: pane.querySelector('.section-body'),
+        more: pane.querySelector('.section-more'),
+        extra: pane.querySelector('.section-bar-extra'),
+        side: pane.querySelector('.sec-side .nav-list')
+      };
+    }
+  }
+
+  function renderSection(sec) {
+    var refs = state.sectionPanes && state.sectionPanes[sec.id];
+    if (!refs || !sec.render) return;
+    var q = (state.sectionQuery[sec.id] || '').trim();
+    var pq = parseSearchQuery(q);
+    var list = (pq.type === 'empty' || !sec.match) ? sec.items() : sec.match(pq, true);
+    if (sec.narrow) list = sec.narrow(list);
+    var limitBase = state.sectionLimit[sec.id] || MOBILE_BTNSET_PAGE;
+    var limit = isMobileLayout() && !sec.noPaging ? Math.min(list.length, limitBase) : list.length;
+    refs.body.innerHTML = sec.render(list.slice(0, limit), pq);
+    refs.count.textContent = q ? list.length.toLocaleString() + '건' : '';
+    if (refs.filter) refs.filter.hidden = sec.id === 'triggers' && state.trg.mode === 'layout';  // v3.23: 구조 is a page, not a list
+    refs.extra.innerHTML = sec.barExtra ? sec.barExtra() : '';
+    if (refs.side) refs.side.innerHTML = sec.sidebar();
+    if (sec.afterRender) sec.afterRender(refs);
+    var remaining = list.length - limit;
+    refs.more.hidden = remaining <= 0;
+  }
+
+  function applySectionVisibility() {
+    document.body.setAttribute('data-section', state.section);
+    if (els.appShell) els.appShell.hidden = state.section !== 'dict';
+    var panes = state.sectionPanes || {};
+    for (var id in panes) {
+      if (Object.prototype.hasOwnProperty.call(panes, id)) panes[id].pane.hidden = id !== state.section;
+    }
+  }
+
+  // opts.query: filter text to open the section with · opts.updateHash: false when driven by the URL
+  // opts.replaceHash: write the hash over the current history entry (the section sheet's)
+  function setSection(id, opts) {
+    var options = opts || {};
+    var sec = getSection(id) || SECTIONS[0];
+    if (sec.id !== 'dict') {
+      if (!els.detailPanel.hidden) {
+        closeOverlayDirect('detail', false);
+        state.focusedId = null;  // v3.23: no outline left on a row whose panel is closed
+        syncRowSelectionUI();
+      }
+      if (els.sidebar.classList.contains('open')) closeOverlayDirect('sidebar', false);
+      if (options.query !== undefined) state.sectionQuery[sec.id] = options.query;
+      state.sectionLimit[sec.id] = MOBILE_BTNSET_PAGE;
+      var refs = state.sectionPanes && state.sectionPanes[sec.id];
+      if (refs && refs.filter) refs.filter.value = state.sectionQuery[sec.id] || '';
+    }
+    var changed = state.section !== sec.id;
+    state.section = sec.id;
+    applySectionVisibility();
+    if (sec.id !== 'dict') renderSection(sec);
+    renderSectionTabs();
+    if (options.updateHash !== false) {
+      if (options.replaceHash) replaceUrlHash(sec.id === 'dict' ? getNavHash() : sec.id);
+      else setUrlHash(sec.id === 'dict' ? getNavHash() : sec.id);
+    }
+    if (changed && !state.scrollLocked) window.scrollTo(0, 0);
+    syncLayoutClasses();
+    updateStickyOffsets();
+  }
+
+  function openSectionFromTab(id, replaceHash) {
+    if (id === state.section) return;
+    if (id === 'dict') {
+      setSection('dict', { replaceHash: replaceHash });
+      return;
+    }
+    var hit = state.sectionHits[id] || 0;
+    setSection(id, { query: hit > 0 ? state.query.trim() : '', replaceHash: replaceHash });
+  }
+
+  /* PC sidebar (wider than 720px): the section's own choices as buttons, the same words as its toggle / table
+     picker (which the PC layout then hides). The same data attributes, so the section's click handler serves both. */
+  function sideItems(items, attr, cur) {
+    return items.map(function (it) {
+      var on = it[0] === cur;
+      return '<button type="button" class="nav-item' + (on ? ' active' : '') + '" ' + attr + '="' + esc(it[0]) + '" aria-pressed="' + on + '">' +
+        '<span class="nav-label">' + esc(it[1]) + '</span>' + (it.length > 2 ? '<span class="nav-count">' + it[2] + '</span>' : '') +
+      '</button>';
+    }).join('');
+  }
+
+  function trgSidebar() {
+    return sideItems([['layout', '구조'], ['cond', '조건', trgCount('cond')], ['act', '액션', trgCount('act')], ['topics', '주제', topicList().length]], 'data-trg-mode', state.trg.mode);
+  }
+
+  function datSidebar() {
+    var items = [];
+    state.datTables.forEach(function (t) { items.push([t.id, t.id, t.rows]); });
+    return sideItems(items, 'data-dat-table', state.dat.table);
+  }
+
+  function iscSidebar() {
+    return sideItems([['scripts', '스크립트', state.iscScripts.length], ['ops', '명령', state.iscOps.length], ['rules', '규칙']], 'data-isc-mode', state.isc.mode);
+  }
+
+  function aiSidebar() {
+    return sideItems([['scripts', '스크립트', state.aiScripts.length], ['ops', '명령', state.aiOps.length], ['rules', '규칙']], 'data-ai-mode', state.ai.mode);
+  }
+
+  /* Download section: one card (zip name, the screen language's JSON count and size, 받기); 받기 opens the 받을 파일 window
+     (common modal): eight data rows (tab names, all on), the README row that cannot be turned off, the languages
+     (한국어 · English, the screen's first; the last one cannot be turned off), JSON count · size, 전체 선택, 받기. The
+     browser packs the zip from data/<file>.json · data/en/<file>.json and the README pieces (data/readme.json): one
+     language at the top; both = Korean at the top and English in en/. Deflate by CompressionStream when there is one,
+     else stored. */
+  var DL_LABELS = {
+    'README.md': function () { return '파일 설명'; },
+    'eud.json': function (n) { return '주소 ' + n[0].toLocaleString(); },
+    'triggers.json': function (n) { return '조건 ' + n[0] + ' · 액션 ' + n[1]; },
+    'dat.json': function (n) { return '표 ' + n[0]; },
+    'chk.json': function (n) { return '구역 ' + n[0]; },
+    'tbl.json': function (n) { return '문자열 ' + n[0].toLocaleString(); },
+    'iscript.json': function (n) { return '스크립트 ' + n[0] + ' · 명령 ' + n[1]; },
+    'aiscript.json': function (n) { return '스크립트 ' + n[0] + ' · 명령 ' + n[1]; },
+    'colors.json': function (n) { return '팔레트 ' + n[0] + '개'; }
+  };
+  // the row names: the section tabs' text; colors.json is the player colors window's
+  var DL_SECTION = { 'eud.json': 'dict', 'triggers.json': 'triggers', 'dat.json': 'dat', 'chk.json': 'chk', 'tbl.json': 'tbl',
+                     'iscript.json': 'iscript', 'aiscript.json': 'ai' };
+
+  function dlData() {
+    return (state.data && state.data.download) || null;
+  }
+
+  function dlSize(bytes) {
+    return bytes >= 104858 ? (bytes / 1048576).toFixed(1) + 'MB' : Math.max(1, Math.round(bytes / 1024)) + 'KB';
+  }
+
+  function dlJsonFiles() {
+    var d = dlData();
+    return d ? d.files.map(function (f) { return f[0]; }).filter(function (n) { return /\.json$/.test(n); }) : [];
+  }
+
+  // JSON count and packed size of a choice (the build's deflated sizes; README once per language)
+  function dlTotal(files, langs) {
+    var d = dlData();
+    var bytes = 0;
+    langs.forEach(function (l) {
+      var k = l === 'en' ? 1 : 0;
+      bytes += d.sizes['README.md'][k];
+      files.forEach(function (f) { bytes += d.sizes[f][k]; });
+    });
+    return 'JSON ' + files.length * langs.length + '개 · ' + dlSize(bytes);
+  }
+
+  function dlSectionSummary() {
+    var d = dlData();
+    return d ? dlTotal(dlJsonFiles(), [I18N.lang === 'en' ? 'en' : 'ko']) : '';
+  }
+
+  function dlItems() {
+    var d = dlData();
+    return d ? d.files : [];
+  }
+
+  function dlRender() {
+    var d = dlData();
+    if (!d) return '';
+    return (
+      '<div class="dl-wrap">' +
+        '<div class="trg-card dl-card">' +
+          '<div class="dl-name mono">' + esc(d.file) + '</div>' +
+          '<div class="dl-sub mono">' + esc(dlSectionSummary()) + '</div>' +
+          '<button type="button" class="dl-btn" data-dl-open>받기</button>' +
+        '</div>' +
+      '</div>'
+    );
+  }
+
+  function dlRowName(f) {
+    if (f === 'colors.json') return '플레이어 색';
+    var sec = SECTIONS.filter(function (x) { return x.id === DL_SECTION[f]; })[0];
+    return sec ? sec.label : f;
+  }
+
+  function dlPickBody() {
+    var d = dlData();
+    var p = state.dlPick;
+    var rows = d.files.filter(function (f) { return /\.json$/.test(f[0]); }).map(function (f) {
+      var on = p.files.indexOf(f[0]) !== -1;
+      return '<label class="dl-pick-row' + (on ? '' : ' is-off') + '">' +
+        '<input type="checkbox" data-dl-file="' + esc(f[0]) + '"' + (on ? ' checked' : '') + '>' +
+        '<span class="dl-pick-name">' + esc(dlRowName(f[0])) + '</span>' +
+        '<span class="dl-pick-file mono">' + esc(f[0]) + '</span>' +
+        '<span class="dl-pick-count">' + esc(DL_LABELS[f[0]](f.slice(1))) + '</span>' +
+      '</label>';
+    }).join('');
+    rows += '<label class="dl-pick-row is-locked"><input type="checkbox" checked disabled>' +
+      '<span class="dl-pick-name">README</span><span class="dl-pick-file mono">README.md</span>' +
+      '<span class="dl-pick-count">고른 파일의 설명</span></label>';
+    return '<div class="trg-card dl-pick">' + rows + '</div>' +
+      '<div class="dl-langs"><span class="dl-langs-label">언어</span>' +
+        '<button type="button" class="m-pill' + (p.langs.ko ? ' active' : '') + '" data-dl-lang="ko" aria-pressed="' + p.langs.ko + '" data-tr-skip>한국어</button>' +
+        '<button type="button" class="m-pill' + (p.langs.en ? ' active' : '') + '" data-dl-lang="en" aria-pressed="' + p.langs.en + '">English</button>' +
+      '</div>';
+  }
+
+  function dlPickFoot() {
+    var p = state.dlPick;
+    var langs = ['ko', 'en'].filter(function (l) { return p.langs[l]; });
+    var files = dlJsonFiles().filter(function (f) { return p.files.indexOf(f) !== -1; });
+    return '<span class="mono dl-total">' + esc(p.failed ? '받지 못했음' : dlTotal(files, langs)) + '</span>' +
+      '<div class="modal-foot-btns">' +
+        '<button type="button" class="compact-btn" data-dl-all>' + (files.length === dlJsonFiles().length ? '전체 해제' : '전체 선택') + '</button>' +
+        '<button type="button" class="compact-btn primary-btn" data-dl-go' + (files.length && !p.busy ? '' : ' disabled') + '>' +
+          (p.busy ? '묶는 중' : '받기') + '</button>' +
+      '</div>';
+  }
+
+  function dlPaint() {
+    if (!state.dlPick || els.commonModal.hidden) return;
+    els.commonModalBody.innerHTML = dlPickBody();
+    els.commonModalFooter.innerHTML = dlPickFoot();
+  }
+
+  function dlOpen(opener) {
+    if (!dlData()) return;
+    state.dlPick = { files: dlJsonFiles(), langs: { ko: I18N.lang !== 'en', en: I18N.lang === 'en' }, busy: false, failed: false };
+    openModal({ title: '받을 파일', body: dlPickBody(), footer: dlPickFoot(), size: 'md', opener: opener,
+                onClose: function () { state.dlPick = null; } });
+    els.commonModalDialog.classList.add('dl-modal');
+  }
+
+  var DL_CRC = null;
+
+  function dlCrc(u8) {
+    if (!DL_CRC) {
+      DL_CRC = new Uint32Array(256);
+      for (var n = 0; n < 256; n++) {
+        var c = n;
+        for (var k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320 ^ (c >>> 1) : c >>> 1;
+        DL_CRC[n] = c >>> 0;
+      }
+    }
+    var crc = 0xFFFFFFFF;
+    for (var i = 0; i < u8.length; i++) crc = DL_CRC[(crc ^ u8[i]) & 0xFF] ^ (crc >>> 8);
+    return (crc ^ 0xFFFFFFFF) >>> 0;
+  }
+
+  function dlDeflate(u8) {
+    if (typeof CompressionStream !== 'function') return Promise.resolve(null);
+    try {
+      var out = new Blob([u8]).stream().pipeThrough(new CompressionStream('deflate-raw'));
+      return new Response(out).arrayBuffer().then(function (b) { return new Uint8Array(b); }, function () { return null; });
+    } catch (e) {
+      return Promise.resolve(null);
+    }
+  }
+
+  // A zip (UTF-8 names, the build date, deflate or stored) of [{ name, data: Uint8Array }]
+  function dlZip(entries, date) {
+    var enc = new TextEncoder();
+    var dosDate = ((date[0] - 1980) << 9) | (date[1] << 5) | date[2];
+    return Promise.all(entries.map(function (e) { return dlDeflate(e.data); })).then(function (packed) {
+      var parts = [];
+      var central = [];
+      var offset = 0;
+      entries.forEach(function (e, i) {
+        var name = enc.encode(e.name);
+        var crc = dlCrc(e.data);
+        var deflated = packed[i] && packed[i].length < e.data.length ? packed[i] : null;
+        var body = deflated || e.data;
+        var h = new DataView(new ArrayBuffer(30));
+        h.setUint32(0, 0x04034b50, true);
+        h.setUint16(4, 20, true);
+        h.setUint16(6, 0x0800, true);
+        h.setUint16(8, deflated ? 8 : 0, true);
+        h.setUint16(10, 0, true);
+        h.setUint16(12, dosDate, true);
+        h.setUint32(14, crc, true);
+        h.setUint32(18, body.length, true);
+        h.setUint32(22, e.data.length, true);
+        h.setUint16(26, name.length, true);
+        parts.push(new Uint8Array(h.buffer), name, body);
+        var c = new DataView(new ArrayBuffer(46));
+        c.setUint32(0, 0x02014b50, true);
+        c.setUint16(4, 20, true);
+        c.setUint16(6, 20, true);
+        c.setUint16(8, 0x0800, true);
+        c.setUint16(10, deflated ? 8 : 0, true);
+        c.setUint16(12, 0, true);
+        c.setUint16(14, dosDate, true);
+        c.setUint32(16, crc, true);
+        c.setUint32(20, body.length, true);
+        c.setUint32(24, e.data.length, true);
+        c.setUint16(28, name.length, true);
+        c.setUint32(42, offset, true);
+        central.push(new Uint8Array(c.buffer), name);
+        offset += 30 + name.length + body.length;
+      });
+      var cdSize = central.reduce(function (n, x) { return n + x.length; }, 0);
+      var end = new DataView(new ArrayBuffer(22));
+      end.setUint32(0, 0x06054b50, true);
+      end.setUint16(8, entries.length, true);
+      end.setUint16(10, entries.length, true);
+      end.setUint32(12, cdSize, true);
+      end.setUint32(16, offset, true);
+      return new Blob(parts.concat(central, [new Uint8Array(end.buffer)]), { type: 'application/zip' });
+    });
+  }
+
+  // The README of a choice from its pieces ([conditions, text]): file:x.json, any:a.json b.json, both
+  function dlReadme(pieces, files, both) {
+    var text = pieces.filter(function (pc) {
+      return pc[0].every(function (c) {
+        if (c === 'both') return both;
+        if (c.indexOf('file:') === 0) return files.indexOf(c.slice(5)) !== -1;
+        return c.slice(4).split(' ').some(function (w) { return files.indexOf(w) !== -1; });
+      });
+    }).map(function (pc) { return pc[1]; }).join('');
+    return text.replace(/\n{3,}/g, '\n\n').replace(/^\n+|\n+$/g, '') + '\n';
+  }
+
+  function dlFetch(path) {
+    return fetch(path).then(function (r) {
+      if (!r.ok) throw new Error(path);
+      return r.arrayBuffer();
+    }).then(function (b) { return new Uint8Array(b); });
+  }
+
+  // 받을 파일 window: a data row's box
+  document.addEventListener('change', function (e) {
+    var box = e.target && e.target.closest ? e.target.closest('input[data-dl-file]') : null;
+    if (!box || !state.dlPick) return;
+    var f = box.getAttribute('data-dl-file');
+    var at = state.dlPick.files.indexOf(f);
+    if (box.checked && at === -1) state.dlPick.files.push(f);
+    if (!box.checked && at !== -1) state.dlPick.files.splice(at, 1);
+    state.dlPick.files = dlJsonFiles().filter(function (x) { return state.dlPick.files.indexOf(x) !== -1; });
+    state.dlPick.failed = false;
+    dlPaint();
+  });
+
+  function dlGo() {
+    var p = state.dlPick;
+    var d = dlData();
+    if (!p || p.busy || !d) return;
+    var files = dlJsonFiles().filter(function (f) { return p.files.indexOf(f) !== -1; });
+    var langs = ['ko', 'en'].filter(function (l) { return p.langs[l]; });
+    if (!files.length || !langs.length) return;
+    p.busy = true;
+    p.failed = false;
+    dlPaint();
+    var both = langs.length === 2;
+    var enc = new TextEncoder();
+    var readme = state.dlReadmeData
+      ? Promise.resolve(state.dlReadmeData)
+      : dlFetch('./data/readme.json').then(function (b) { return (state.dlReadmeData = JSON.parse(new TextDecoder().decode(b))); });
+    readme.then(function (rd) {
+      var jobs = [];
+      langs.forEach(function (l) {
+        var prefix = both && l === 'en' ? 'en/' : '';
+        jobs.push(Promise.resolve({ name: prefix + 'README.md', data: enc.encode(dlReadme(rd[l], files, both)) }));
+        files.forEach(function (f) {
+          jobs.push(dlFetch('./data/' + (l === 'en' ? 'en/' : '') + f).then(function (b) { return { name: prefix + f, data: b }; }));
+        });
+      });
+      return Promise.all(jobs).then(function (entries) { return dlZip(entries, rd.date); });
+    }).then(function (blob) {
+      var url = URL.createObjectURL(blob);
+      var a = document.createElement('a');
+      a.href = url;
+      a.download = d.file;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(function () { URL.revokeObjectURL(url); }, 60000);
+      p.busy = false;
+      dlPaint();
+    }).catch(function () {
+      p.busy = false;
+      p.failed = true;
+      dlPaint();
+    });
+  }
+
+  /* Triggers section: 24 conditions · 60 actions · the two record layouts (구조).
+     Compact screens (<= 720px): list rows, a row opens a bottom sheet (#common-modal).
+     Wider screens: table + right detail panel inside the section. */
+  function preprocessTriggers(t) {
+    state.trgOps = new Map();
+    state.trgLayoutRows = [];
+    state.trgValues = (t && t.values) || {};
+    state.unitNames = new Map();
+    // The unit table's names 0..228 are the DAT units names (one copy in dict.json); groups 229.. follow
+    var ut = state.trgValues.unit;
+    var baseTable = ut && ut.base ? state.datTables.get(ut.base) : null;
+    if (baseTable && !ut._expanded) {
+      ut.items = baseTable.names.map(function (n, i) { return [i, n]; }).concat(ut.items);
+      ut._expanded = true;
+    }
+    var uItems = ut ? ut.items : [];
+    for (var u = 0; u < uItems.length; u++) state.unitNames.set(uItems[u][0], uItems[u][1]);
+    if (!t) return;
+    var kinds = ['cond', 'act'];
+    for (var k = 0; k < kinds.length; k++) {
+      var kind = kinds[k];
+      var list = Array.isArray(t[kind]) ? t[kind] : [];
+      for (var i = 0; i < list.length; i++) {
+        var op = list[i];
+        op._kind = kind;
+        op._key = kind + ':' + op.code;
+        op._argNames = op.args.map(function (a) { return a.name; });
+        op._hay = [op.name, op.ko].concat(op._argNames).join('\n').toLowerCase();
+        state.trgOps.set(op._key, op);
+      }
+      var lay = t.layout && t.layout[kind];
+      var fields = lay && Array.isArray(lay.fields) ? lay.fields : [];
+      for (var f = 0; f < fields.length; f++) {
+        var fld = fields[f];
+        fld._kind = kind;
+        fld._hay = [trgOff(fld.off), fld.size + 'b', fld.name].concat(fld.args).join('\n').toLowerCase();
+        state.trgLayoutRows.push(fld);
+      }
+    }
+  }
+
+  function trgData() {
+    return (state.data && state.data.triggers) || null;
+  }
+
+  function trgCount(kind) {
+    var t = trgData();
+    return t && Array.isArray(t[kind]) ? t[kind].length : 0;
+  }
+
+  function trgSectionSummary() {
+    return '조건 ' + trgCount('cond') + ' · 액션 ' + trgCount('act');
+  }
+
+  function trgItems() {
+    var t = trgData();
+    if (!t) return [];
+    if (state.trg.mode === 'layout') return state.trgLayoutRows;
+    if (state.trg.mode === 'topics') {  // v3.23: the topics, found by their title and text
+      return topicList().map(function (tp) {
+        if (!tp._hay) tp._hay = [tp.title].concat(tp.lines, tp.tips, [].concat.apply([], tp.rows || []), tp.head || []).join(' ').toLowerCase();
+        return tp;
+      });
+    }
+    return Array.isArray(t[state.trg.mode]) ? t[state.trg.mode] : [];
+  }
+
+  // Number = whole-token code match; other tokens = substring of name / Korean subtitle / argument names.
+  // v3.24.1: a condition / action also by its text (동작 · 주의; on the English screen its English too); the name matches first
+  function trgMatch(pq) {
+    var tokens = String(pq.raw || '').toLowerCase().split(/\s+/).filter(Boolean);
+    var items = trgItems();
+    var isLayout = state.trg.mode === 'layout' || state.trg.mode === 'topics';
+    var byName = [];
+    var byText = [];
+    items.forEach(function (it) {
+      var name = true;
+      var any = true;
+      for (var i = 0; i < tokens.length; i++) {
+        var tok = tokens[i];
+        if (!isLayout && /^\d+$/.test(tok)) {
+          if (it.code !== parseInt(tok, 10)) name = any = false;
+        } else if (it._hay.indexOf(tok) === -1) {
+          name = false;
+          if (isLayout || trgOpText(it).indexOf(tok) === -1) any = false;
+        }
+      }
+      if (name) byName.push(it);
+      else if (any) byText.push(it);
+    });
+    return byName.concat(byText);
+  }
+
+  function trgOpText(op) {
+    var lang = I18N.lang === 'en' ? 'en' : 'ko';
+    if (!op._txt) op._txt = {};
+    if (op._txt[lang] === undefined) {
+      var parts = [op.does, op.caution].filter(Boolean);
+      if (lang === 'en') parts = parts.concat(parts.map(function (x) { return trText(x, 'triggers'); }));
+      op._txt[lang] = parts.join('\n').toLowerCase();
+    }
+    return op._txt[lang];
+  }
+
+  function trgOff(n) {
+    var h = n.toString(16).toUpperCase();
+    return '+0x' + (h.length < 2 ? '0' + h : h);
+  }
+
+  function trgIsCompact() {
+    return window.innerWidth <= TRG_COMPACT_MAX;
+  }
+
+  function trgBarExtra() {
+    var modes = [
+      ['layout', '구조'],
+      ['cond', '조건 <span class="mono">' + trgCount('cond') + '</span>'],
+      ['act', '액션 <span class="mono">' + trgCount('act') + '</span>'],
+      ['topics', '주제 <span class="mono">' + topicList().length + '</span>']
+    ];
+    var html = '';
+    for (var i = 0; i < modes.length; i++) {
+      var on = state.trg.mode === modes[i][0];
+      html +=
+        '<button type="button" class="segmented-btn' + (on ? ' active' : '') + '" data-trg-mode="' + modes[i][0] + '" aria-pressed="' + on + '">' +
+          modes[i][1] +
+        '</button>';
+    }
+    return '<div class="segmented trg-seg" role="group" aria-label="보기">' + html + '</div>';
+  }
+
+  // Row marks are the exceptions only: 로컬 (local to the current player's screen) and 대기 (waits)
+  function trgMarks(op) {
+    return (op.local ? '<span class="trg-mark trg-mark-local">로컬</span>' : '') +
+      (op.wait ? '<span class="trg-mark trg-mark-wait">대기</span>' : '');
+  }
+
+  function trgTicks(text) {
+    return esc(text).replace(/`([^`]+)`/g, '<span class="mono">$1</span>');
+  }
+
+  function trgHeadSub(op) {
+    return '<div class="trg-ko">' + esc(op.ko) + '</div>' +
+      '<div class="trg-tag" data-tr-tpl="' + TRG_KIND_LABEL[op._kind] + ' {n}">' + TRG_KIND_LABEL[op._kind] + ' <span class="mono">' + op.code + '</span></div>';
+  }
+
+  // Named values: one shared table per kind (triggers.values); an argument points at it by `list`
+  // (`hi` cuts the unit table to 0..227 for unit-type arguments)
+  function trgValueTable(arg) {
+    return arg && arg.list ? (state.trgValues[arg.list] || null) : null;
+  }
+
+  function trgValueItems(arg) {
+    var t = trgValueTable(arg);
+    if (!t) return [];
+    if (arg.hi === undefined) return t.items;
+    return t.items.filter(function (it) { return it[0] <= arg.hi; });
+  }
+
+  function trgValueCount(arg) {
+    var items = trgValueItems(arg);
+    var n = 0;
+    for (var i = 0; i < items.length; i++) n += items[i].length === 3 ? items[i][1] - items[i][0] + 1 : 1;
+    return n;
+  }
+
+  // One value per row: number (or code) + editor name; '' = not used. Digits match the number, words the name.
+  function trgValuesList(arg, q) {
+    var items = trgValueItems(arg);
+    var tokens = String(q || '').toLowerCase().split(/\s+/).filter(Boolean);
+    var rows = '';
+    for (var i = 0; i < items.length; i++) {
+      var it = items[i];
+      var ranged = it.length === 3;
+      var num = ranged ? it[0] + '~' + it[1] : String(it[0]);
+      var name = it[it.length - 1];
+      var ok = true;
+      for (var t = 0; t < tokens.length && ok; t++) {
+        var tok = tokens[t];
+        if (/^\d+$/.test(tok) && typeof it[0] === 'number') {
+          var nv = parseInt(tok, 10);
+          ok = ranged ? (nv >= it[0] && nv <= it[1]) : nv === it[0];
+        } else {
+          ok = (num + '\n' + name).toLowerCase().indexOf(tok) !== -1;
+        }
+      }
+      if (!ok) continue;
+      if (arg.list === 'aiScript' && state.aiByCode[num]) {
+        rows +=
+          '<button type="button" class="trg-vrow trg-vlink" data-trg-ai="' + esc(num) + '">' +
+            '<span class="trg-vno mono">' + esc(num) + '</span>' +
+            '<span class="trg-vname">' + esc(name) + '</span><span class="isc-row-go">›</span>' +
+          '</button>';
+        continue;
+      }
+      rows +=
+        '<div class="trg-vrow' + (name ? '' : ' is-unused') + '">' +
+          '<span class="trg-vno mono">' + esc(num) + '</span>' +
+          '<span class="trg-vname">' + esc(name || '안 씀') + '</span>' +
+        '</div>';
+    }
+    return rows ? '<div class="trg-card trg-vlist">' + rows + '</div>' : '<div class="u-modal-empty">일치 없음</div>';
+  }
+
+  // Detail body shared by the PC panel and the mobile sheet: 인자 · 동작 · EUD (two rows)
+  function trgDetailBody(op) {
+    var html = '';
+    if (op.args.length) {
+      var trs = '';
+      for (var i = 0; i < op.args.length; i++) {
+        var a = op.args[i];
+        var vt = trgValueTable(a);
+        var val = vt
+          ? '<button type="button" class="trg-val-link" data-trg-arg="' + i + '">' +
+              esc(vt.label) + ' <span class="mono">' + trgValueCount(a) + '</span> ›' +
+            '</button>'
+          : esc(a.value);
+        trs +=
+          '<tr>' +
+            '<td class="trg-arg-name">' + esc(a.name) + '</td>' +
+            '<td class="trg-arg-slot mono">' + trgOff(a.off) + ' · ' + a.size + 'B</td>' +
+            '<td class="trg-arg-val">' + val + '</td>' +
+          '</tr>';
+      }
+      html +=
+        '<div class="detail-section">' +
+          '<div class="detail-sec-title">인자</div>' +
+          '<div class="trg-card"><table class="trg-arg-table"><tbody>' + trs + '</tbody></table>' + topicLinks(op._kind + ':' + op.code) + '</div>' +
+        '</div>';
+    }
+    html +=
+      '<div class="detail-section">' +
+        '<div class="detail-sec-title">동작</div>' +
+        '<div class="trg-card">' +
+          '<p class="trg-p">' + esc(op.does) + '</p>' +
+          (op.caution ? '<p class="trg-p trg-caution">' + esc(op.caution) + '</p>' : '') +
+        '</div>' +
+        (op.args.length ? '' : topicLinks(op._kind + ':' + op.code)) +
+      '</div>';
+    if (op.eud) {
+      var row = state.rowById.get(op.eud.row);
+      html +=
+        '<div class="detail-section">' +
+          '<div class="detail-sec-title">EUD</div>' +
+          '<div class="trg-card">' +
+            '<p class="trg-p">' + esc(op.eud.line) + '<br><span class="mono">' + esc(op.eud.expr) + '</span></p>' +
+            (op.eud.mask ? '<p class="trg-p">' + trgTicks(op.eud.mask) + '</p>' : '') +
+            (row
+              ? '<button type="button" class="trg-p trg-link" data-trg-row="' + esc(row.id) + '">' +
+                  '<span class="mono">' + esc(row._hex) + '</span> ' + esc(row.n) + ' ›' +
+                '</button>'
+              : '') +
+          '</div>' +
+        '</div>';
+    }
+    return html;
+  }
+
+  function trgValuesHeadSub(arg) {
+    return '<div class="trg-tag" data-tr-tpl="값 {n}개">값 <span class="mono">' + trgValueCount(arg) + '</span>개</div>';
+  }
+
+  // Filter only for lists longer than 20 rows (units, AI scripts); Player's 27 values fit in 11 rows
+  function trgValuesFilterNeeded(arg) {
+    return trgValueItems(arg).length > TRG_VALUES_FILTER_MIN;
+  }
+
+  // PC right panel: the detail, or (after a value cell) that argument's value list with '‹ <name>' back
+  function trgPanel(op) {
+    var arg = state.trg.view >= 0 ? op.args[state.trg.view] : null;
+    if (!trgValueTable(arg)) arg = null;
+    var headMain = arg
+      ? '<button type="button" class="u-modal-back" data-trg-back>‹ ' + esc(op.name) + '</button>' +
+        '<h2 class="trg-detail-title">' + esc(arg.name) + '</h2>' +
+        trgValuesHeadSub(arg) + topicLinks('list:' + arg.list)
+      : '<h2 class="trg-detail-title">' + esc(op.name) + '</h2>' + trgHeadSub(op);
+    var body = arg
+      ? (trgValuesFilterNeeded(arg)
+          ? '<input type="search" class="u-modal-search trg-vfilter" data-trg-vfilter placeholder="필터" aria-label="필터"' +
+            ' autocomplete="off" spellcheck="false" value="' + esc(state.trg.vq) + '">'
+          : '') +
+        '<div class="trg-vbody">' + trgValuesList(arg, state.trg.vq) + '</div>'
+      : trgDetailBody(op);
+    return (
+      '<aside class="trg-aside" aria-label="' + esc(arg ? arg.name : op.name) + '">' +
+        '<div class="trg-aside-head">' +
+          '<div class="trg-aside-title">' + headMain + '</div>' +
+          '<button type="button" class="icon-btn" data-trg-close aria-label="닫기">' +
+            '<svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">' +
+              '<path d="M4 4l8 8M12 4l-8 8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>' +
+            '</svg>' +
+          '</button>' +
+        '</div>' +
+        '<div class="trg-aside-body">' + body + '</div>' +
+      '</aside>'
+    );
+  }
+
+  // Address in the 구조 text: a link to its dictionary row when the row exists, plain text otherwise
+  function trgAddr(hex) {
+    var a = hex.replace(/^0x/i, '').toLowerCase();
+    var row = null;
+    for (var i = 0; i < state.rows.length; i++) {
+      if (state.rows[i].a === a) {
+        row = state.rows[i];
+        break;
+      }
+    }
+    return row
+      ? '<button type="button" class="trg-addr" data-trg-row="' + esc(row.id) + '">' + esc(hex) + '</button>'
+      : '<span class="mono">' + esc(hex) + '</span>';
+  }
+
+  function trgLegendRow(color, off, name, desc) {
+    return '<div class="trg-lg"><span class="trg-sw trg-c-' + color + '"></span><span class="trg-lg-off mono">' + off + '</span>' +
+      '<span><b>' + name + '</b>' + (desc ? ' <span class="trg-d">' + desc + '</span>' : '') + '</span></div>';
+  }
+
+  function trgBitRow(bit, name, desc) {
+    return '<div class="trg-lg no-sw"><span class="trg-lg-off mono">' + bit + '</span>' +
+      '<span><b>' + name + '</b>' + (desc ? ' <span class="trg-d">' + desc + '</span>' : '') + '</span></div>';
+  }
+
+  function trgFlowRow(num, head, sub) {
+    return '<li><span class="trg-num">' + num + '</span><span><b>' + head + '</b><span class="trg-flow-sub">' + sub + '</span></span></li>';
+  }
+
+  // 구조: the blocks of trigger_structure.txt (triggers.structure, shared with the zip); addresses link to their rows
+  var TRG_STRIP = [['link', '2.5'], ['cond', '13'], ['act', '78'], ['flag', '2'], ['own', '3'], ['idx', '1.5']];
+
+  function trgHowText(t) {
+    return esc(tr(t)).replace(/0x[0-9A-Fa-f]{6,8}\b/g, function (hex) { return trgAddr(hex); });
+  }
+
+  function trgHowHtml() {
+    var blocks = (trgData() || {}).structure || [];
+    return blocks.map(function (b) {
+      var tag = !b.tag ? '' : /^0x[0-9A-Fa-f]{6,8}$/.test(b.tag) ? trgAddr(b.tag) : '<span class="mono">' + esc(b.tag) + '</span>';
+      var body = '';
+      var open = '';
+      b.rows.forEach(function (r) {
+        var kind = r[0];
+        var group = kind === 'flow' ? 'flow' : kind === 'slot' ? 'slot' : '';
+        if (open && open !== group) {
+          body += open === 'flow' ? '</ol>' : '</div>';
+          open = '';
+        }
+        if (group && !open) {
+          body += group === 'flow' ? '<ol class="trg-flow">' : '<div class="trg-slots">';
+          open = group;
+        }
+        if (kind === 'strip') {
+          body += '<div class="trg-strip" aria-hidden="true">' +
+            TRG_STRIP.map(function (s) { return '<div class="trg-c-' + s[0] + '" style="width:' + s[1] + '%"></div>'; }).join('') + '</div>';
+        } else if (kind === 'legend') {
+          body += trgLegendRow(r[1], esc(r[2]), esc(r[3]), trgHowText(r[4]));
+        } else if (kind === 'bit') {
+          body += trgBitRow(esc(r[1]), esc(r[2]), trgHowText(r[3]));
+        } else if (kind === 'flow') {
+          body += trgFlowRow(esc(r[1]), trgHowText(r[2]), trgHowText(r[3]));
+        } else if (kind === 'slot') {
+          body += '<div class="trg-slot is-' + r[1] + '">' + (r[2] ? '<b>' + esc(r[2]) + '</b>' : '') + esc(r[3]) + '</div>';
+        } else if (kind === 'head') {
+          body += '<div class="trg-lg-head">' + esc(r[1]) + ' <span class="mono">' + esc(r[2]) + '</span></div>';
+        } else if (kind === 'cap') {
+          body += '<p class="trg-cap">' + trgHowText(r[1]) + '</p>';
+        }
+      });
+      if (open) body += open === 'flow' ? '</ol>' : '</div>';
+      return '<h3 class="trg-how-title">' + esc(b.title) + tag + '</h3><div class="trg-card trg-how-card">' + body + topicLinks('how:' + b.title) + '</div>';
+    }).join('');
+  }
+
+  function trgLayoutHtml(list) {
+    var t = trgData();
+    // Without a filter the explanation comes first; a filter narrows the two field tables only
+    var html = (state.sectionQuery.triggers || '').trim() ? '' : trgHowHtml();
+    var tables = '';
+    var kinds = ['cond', 'act'];
+    for (var k = 0; k < kinds.length; k++) {
+      var kind = kinds[k];
+      var trs = '';
+      for (var i = 0; i < list.length; i++) {
+        var f = list[i];
+        if (f._kind !== kind) continue;
+        var isSlot = /^[a-z0-9]+$/.test(f.name);
+        trs +=
+          '<tr>' +
+            '<td class="mono">' + trgOff(f.off) + '</td>' +
+            '<td class="mono">' + f.size + 'B</td>' +
+            '<td' + (isSlot ? ' class="mono"' : '') + '>' + esc(f.name) + '</td>' +
+            '<td>' + esc(f.args.join(' · ')) + '</td>' +
+          '</tr>';
+      }
+      if (!trs) continue;
+      tables +=
+        '<h3 class="trg-how-title trg-tbl-title">' + TRG_KIND_LABEL[kind] + '<span class="mono">' + t.layout[kind].size + 'B</span></h3>' +
+        '<div class="trg-card trg-layout-wrap">' +
+          '<table class="trg-layout-table">' +
+            '<thead><tr><th>자리</th><th>크기</th><th>칸 이름</th><th>쓰는 인자</th></tr></thead>' +
+            '<tbody>' + trs + '</tbody>' +
+          '</table>' +
+        '</div>';
+    }
+    if (!html && !tables) return '<div class="trg-layout"><div class="u-modal-empty">일치 없음</div></div>';
+    return '<div class="trg-layout"><div class="trg-how">' + html + tables + '</div></div>';
+  }
+
+  function trgRender(list) {
+    if (state.trg.mode === 'layout') return trgLayoutHtml(list);
+    if (state.trg.mode === 'topics') {  // v3.23: one line per topic title; a line opens its window
+      return '<div class="trg-card trg-topic-list" data-tr-sec="topics">' + list.map(function (tp) {
+        return '<button type="button" class="isc-row" data-open-topic="' + esc(tp.id) + '"><span class="isc-row-name">' + esc(tp.title) +
+          '</span><span class="isc-row-go">›</span></button>';
+      }).join('') + '</div>';
+    }
+    var cards = '';
+    var trs = '';
+    for (var i = 0; i < list.length; i++) {
+      var op = list[i];
+      var on = state.trg.sel === op._key;
+      var args = op._argNames.join(' · ');
+      var marks = trgMarks(op);
+      cards +=
+        '<button type="button" class="trg-item" data-trg-op="' + esc(op._key) + '">' +
+          '<span class="trg-no mono">' + op.code + '</span>' +
+          '<span class="trg-mid">' +
+            '<span class="trg-name">' + esc(op.name) + '</span>' +
+            '<span class="trg-ko">' + esc(op.ko) + '</span>' +
+            (args ? '<span class="trg-args mono">' + esc(args) + '</span>' : '') +
+          '</span>' +
+          (marks ? '<span class="trg-marks">' + marks + '</span>' : '') +
+        '</button>';
+      trs +=
+        '<tr class="trg-tr' + (on ? ' selected' : '') + '" data-trg-op="' + esc(op._key) + '" tabindex="0">' +
+          '<td class="trg-no mono">' + op.code + '</td>' +
+          '<td><span class="trg-name">' + esc(op.name) + '</span> <span class="trg-ko">' + esc(op.ko) + '</span></td>' +
+          '<td class="trg-args mono">' + esc(args) + '</td>' +
+          '<td class="trg-marks">' + marks + '</td>' +
+        '</tr>';
+    }
+    if (!list.length) return '<div class="u-modal-empty">일치 없음</div>';
+    var sel = state.trg.sel ? state.trgOps.get(state.trg.sel) : null;
+    return (
+      '<div class="trg-split' + (sel ? ' has-detail' : '') + '">' +
+        '<div class="trg-main">' +
+          '<div class="trg-list">' + cards + '</div>' +
+          '<div class="section-table-wrap trg-table-wrap">' +
+            '<table class="sec-table trg-table">' +
+              '<thead><tr><th>번호</th><th>이름</th><th>인자</th><th></th></tr></thead>' +
+              '<tbody>' + trs + '</tbody>' +
+            '</table>' +
+          '</div>' +
+        '</div>' +
+        (sel ? trgPanel(sel) : '') +
+      '</div>'
+    );
+  }
+
+  function trgRerender() {
+    var sec = getSection('triggers');
+    if (sec && state.section === 'triggers') renderSection(sec);
+  }
+
+  function trgOpenSheet(op, opener) {
+    state.trg.sheetOp = op._key;
+    state.trg.sheetArg = -1;
+    openModal({
+      title: op.name,
+      subtitleHtml: trgHeadSub(op),
+      body: '<div class="trg-detail-body">' + trgDetailBody(op) + '</div>',
+      size: 'md',
+      tall: true,
+      opener: opener
+    });
+  }
+
+  // Mobile: the same sheet turns into the argument's value list; '‹ <name>' goes back to the detail
+  function trgOpenValues(op, argIdx, opener) {
+    var arg = op.args[argIdx];
+    if (!trgValueTable(arg)) return;
+    state.trg.sheetOp = op._key;
+    state.trg.sheetArg = argIdx;
+    var withFilter = trgValuesFilterNeeded(arg);
+    openModal({
+      title: arg.name,
+      subtitleHtml: trgValuesHeadSub(arg) + topicLinks('list:' + arg.list),
+      back: op.name,
+      onBack: function () { trgOpenSheet(op); },
+      toolbar: withFilter
+        ? '<input type="search" class="u-modal-search" id="u-trg-vfilter" placeholder="필터" aria-label="필터" autocomplete="off" spellcheck="false">'
+        : '',
+      body: trgValuesList(arg, ''),
+      size: 'md',
+      tall: true,
+      opener: opener,
+      onMount: function (tb, bd) {
+        var inp = tb.querySelector('#u-trg-vfilter');
+        if (!inp) return;
+        inp.addEventListener('input', function () {
+          bd.innerHTML = trgValuesList(arg, inp.value);
+          bd.scrollTop = 0;
+        });
+      }
+    });
+  }
+
+  // AI script value row: that script in AI Script (browser back returns to the value list)
+  function trgOpenAi(el) {
+    var sc = state.aiByCode[el.getAttribute('data-trg-ai')];
+    if (sc) xsecGo({ sec: 'ai', mode: 'scripts', ai: [{ k: 'script', i: sc.idx }] }, el);
+  }
+
+  // EUD line link: the dictionary row detail. Opened from the mobile sheet, the sheet's history entry
+  // becomes the detail's, so one back returns to Triggers either way.
+  function trgOpenDictRow(rowId, opener) {
+    if (!state.rowById.has(rowId)) return;
+    var top = state.overlayStack.length > 0 ? state.overlayStack[state.overlayStack.length - 1] : null;
+    if (top && top.type === 'common' && top.pushed) {
+      closeOverlayDirect('common', false);
+      openDetail(rowId, false);
+      state.overlayStack.push({ type: 'detail', opener: opener, pushed: true, fromOther: true });
+      try {
+        history.replaceState({ eudOverlay: 'detail', depth: state.overlayStack.length }, '', '#' + rowId);
+      } catch (e) {}
+      syncLayoutClasses();
+    } else {
+      openDetail(rowId, true, opener);
+    }
+    if (state.filteredRows.some(function (r) { return r.id === rowId; })) {
+      ensureRowRenderedAndScroll(rowId, 'nearest');
+    }
+  }
+
+  // Clicks inside the Triggers pane; true when handled
+  function trgHandleClick(e) {
+    var modeBtn = e.target.closest('[data-trg-mode]');
+    if (modeBtn) {
+      var mode = modeBtn.getAttribute('data-trg-mode');
+      if (mode !== state.trg.mode) {
+        state.trg.mode = mode;
+        state.trg.sel = '';
+        trgRerender();
+        if (!state.scrollLocked) window.scrollTo(0, 0);
+      }
+      return true;
+    }
+    if (e.target.closest('[data-trg-close]')) {
+      state.trg.sel = '';
+      state.trg.view = -1;
+      trgRerender();
+      return true;
+    }
+    if (e.target.closest('[data-trg-back]')) {
+      state.trg.view = -1;
+      trgRerender();
+      return true;
+    }
+    var trgAi = e.target.closest('[data-trg-ai]');
+    if (trgAi) {
+      trgOpenAi(trgAi);
+      return true;
+    }
+    var argBtn = e.target.closest('[data-trg-arg]');
+    if (argBtn) {
+      state.trg.view = parseInt(argBtn.getAttribute('data-trg-arg'), 10);
+      state.trg.vq = '';
+      trgRerender();
+      return true;
+    }
+    var rowLink = e.target.closest('[data-trg-row]');
+    if (rowLink) {
+      trgOpenDictRow(rowLink.getAttribute('data-trg-row'), rowLink);
+      return true;
+    }
+    var opEl = e.target.closest('[data-trg-op]');
+    if (opEl) {
+      var op = state.trgOps.get(opEl.getAttribute('data-trg-op'));
+      if (!op) return true;
+      if (trgIsCompact()) {
+        trgOpenSheet(op, opEl);
+      } else {
+        state.trg.sel = op._key;
+        state.trg.view = -1;
+        trgRerender();
+      }
+      return true;
+    }
+    return false;
+  }
+
+  /* DAT section: eight game data tables. Filter + table picker (mobile sheet / PC toggle), list in batches,
+     detail = one item's columns grouped by dat_text (column · own address · size · original value);
+     a link value steps into that table's item in the same detail place ('‹ <previous>' steps back). */
+  function preprocessDat(d) {
+    state.datTables = new Map();
+    state.datLists = (d && d.lists) || {};
+    var tables = d && Array.isArray(d.tables) ? d.tables : [];
+    for (var ti = 0; ti < tables.length; ti++) {
+      var t = tables[ti];
+      t._col = {};
+      for (var c = 0; c < t.cols.length; c++) t._col[t.cols[c].name] = t.cols[c];
+      t._summaryCols = (t.summary || []).map(function (s) { return [t._col[s[0]], s[1]]; });
+      t._items = [];
+      for (var i = 0; i < t.rows; i++) {
+        t._items.push({ i: i, name: t.names[i], _hay: t.names[i].toLowerCase() });
+      }
+      state.datTables.set(t.id, t);
+    }
+    if (!state.datTables.has(state.dat.table) && tables.length) state.dat.table = tables[0].id;
+  }
+
+  function datCurrent() {
+    return state.datTables.get(state.dat.table) || null;
+  }
+
+  function datSectionSummary() {
+    return '표 ' + state.datTables.size;
+  }
+
+  function datItems() {
+    var t = datCurrent();
+    return t ? t._items : [];
+  }
+
+  // Number = whole-token row match; other tokens = substring of the item name. v3.24: orders.dat also by its text (하는 일 ·
+  // 끝나는 때, on the English screen its English too); the name matches first
+  function datMatch(pq) {
+    var tokens = String(pq.raw || '').toLowerCase().split(/\s+/).filter(Boolean);
+    var text = datOrderHay(datCurrent());
+    var byName = [];
+    var byText = [];
+    datItems().forEach(function (it) {
+      var name = true;
+      var any = true;
+      for (var k = 0; k < tokens.length; k++) {
+        var tok = tokens[k];
+        if (/^\d+$/.test(tok)) {
+          if (it.i !== parseInt(tok, 10)) name = any = false;
+        } else if (it._hay.indexOf(tok) === -1) {
+          name = false;
+          if (!text || (text[it.i] || '').indexOf(tok) === -1) any = false;
+        }
+      }
+      if (name) byName.push(it);
+      else if (any) byText.push(it);
+    });
+    return byName.concat(byText);
+  }
+
+  function datOrderHay(t) {
+    if (!t || t.id !== 'orders' || !Array.isArray(t.orders)) return null;
+    var lang = I18N.lang === 'en' ? 'en' : 'ko';
+    if (!t._ohay) t._ohay = {};
+    if (!t._ohay[lang]) {
+      t._ohay[lang] = t.orders.map(function (o) {
+        var parts = [o[1], o[2]].filter(Boolean);
+        if (lang === 'en') parts = parts.concat(parts.map(function (x) { return trText(x, 'orders'); }));
+        return parts.join('\n').toLowerCase();
+      });
+    }
+    return t._ohay[lang];
+  }
+
+  function datRaw(col, i) {
+    if (i < col.first || i > col.last) return null;
+    return col.values[i - col.first];
+  }
+
+  function datHex(v) {
+    return '0x' + Number(v).toString(16).toUpperCase();
+  }
+
+  // Plain display value: Hp8 as the 1/256 unit, the rest decimal
+  function datPlain(col, v) {
+    if (col.type !== 'Hp8') return String(v);
+    if (v % 256 === 0) return String(v / 256);
+    return v < 256 ? '<1' : String(Math.round(v / 256 * 100) / 100);
+  }
+
+  // Column name cell: the English name, the Korean name under it small and dim (no line when empty); keys stay hidden
+  function datColNameHtml(col) {
+    return '<span class="dat-en">' + esc(col.en) + '</span>' + (col.ko ? '<span class="dat-ko">' + esc(col.ko) + '</span>' : '');
+  }
+
+  // Names that are file paths may wrap after each separator
+  function datNameHtml(nm) {
+    return esc(nm).replace(/\\/g, '\\<wbr>');
+  }
+
+  function datItemName(t, i) {
+    return t && i >= 0 && i < t.names.length ? t.names[i] : '';
+  }
+
+  function datValueHtml(col, v) {
+    if (col.kind === 'link' || col.to) {
+      // A value the column names (dat_text enum, e.g. construction image 0 = none) is shown by its name, not linked
+      var named = datValueName(col, v);
+      if (named) return '<span class="dat-ln mono">' + v + '</span> ' + datNameHtml(named);
+      var to = state.datTables.get(col.to);
+      var nm = datItemName(to, v);
+      if (to && v >= 0 && v < to.rows) {
+        return '<button type="button" class="trg-val-link dat-link" data-dat-go="' + esc(col.to + ':' + v) + '">' +
+          '<span class="dat-ln mono">' + v + '</span> ' + datNameHtml(nm) + ' ›</button>';
+      }
+      return '<span class="dat-ln mono">' + v + '</span>' + (nm ? ' ' + datNameHtml(nm) : '');
+    }
+    // stat_txt number (dat_text `tbl` line): the TBL detail of that string; 0 / out of range = the value only
+    // images.iscript: the Iscript script detail (the number when no such script)
+    if (col.isc) {
+      var isc = state.iscById.get(Number(v));
+      if (!isc) return esc(String(v));
+      return '<button type="button" class="trg-val-link dat-link" data-isc-go="' + isc.id + '">' +
+        '<span class="dat-ln mono">' + isc.id + '</span>' + (isc.name ? ' ' + datNameHtml(isc.name) : '') + ' ›</button>';
+    }
+    if (col.tbl) {
+      var str = tblItem(v);
+      if (!str) return esc(String(v));
+      return '<button type="button" class="trg-val-link dat-link" data-tbl-go="' + v + '">' +
+        '<span class="dat-ln mono">' + v + '</span> ' + esc(str.enD) + ' ›</button>';
+    }
+    if (col.kind === 'flags') return '<span class="mono">' + datHex(v) + '</span>';
+    if (col.kind === 'group') {
+      var whole = BigInt(v);
+      var shift = 0n;
+      return (col.parts || []).map(function (p) {
+        var bits = BigInt(p[1] * 8);
+        var part = (whole >> shift) & ((1n << bits) - 1n);
+        shift += bits;
+        return '<span class="dat-part">' + esc(p[2]) + (p[3] ? ' <span class="dat-ko">' + esc(p[3]) + '</span>' : '') + ' <span class="mono">' + part.toString() + '</span></span>';
+      }).join(' · ');
+    }
+    if (col.type === 'Hp8') return esc(datPlain(col, v)) + ' <span class="dat-raw mono">' + v + '</span>';
+    // Value readings from dat_text.txt: a name (enum / list file) after the value, or a conversion after it
+    var nm2 = datValueName(col, v);
+    if (nm2) return '<span class="dat-ln mono">' + v + '</span> ' + datNameHtml(nm2);
+    if (col.unit) return esc(String(v)) + ' <span class="dat-raw mono">' + esc(datConvert(col.unit, Number(v))) + '</span>';
+    return esc(String(v));
+  }
+
+  function datValueName(col, v) {
+    if (col.enum) {
+      for (var k = 0; k < col.enum.length; k++) {
+        if (col.enum[k][0] === v) return col.enum[k][1];
+      }
+      return '';
+    }
+    if (col.list) {
+      var lst = state.datLists[col.list] || (state.datTables.get(col.list) || {}).names || [];
+      return v >= 0 && v < lst.length ? lst[v] : '';
+    }
+    return '';
+  }
+
+  // Round to at most `d` decimals, no trailing zeros
+  function datRound(x, d) {
+    var f = Math.pow(10, d);
+    return String(Math.round(x * f) / f);
+  }
+
+  function datConvert(kind, v) {
+    if (kind === 'frames') return 'Fastest ' + datRound(v * 0.042, 1) + '초';
+    if (kind === 'supply') return '인구 ' + datRound(v / 2, 1);
+    if (kind === 'px32') return datRound(v / 32, 3) + '칸';
+    if (kind === 'angle256') return datRound(v * 360 / 256, 3) + '°';
+    if (kind === 'speed256') return datRound(v / 256, 3) + ' px/프레임';
+    return '';
+  }
+
+  // Address cell: the dictionary row's screen symbol at the column address (col.perm, set by the build).
+  // RW = address only, N/A = the badge only, other symbols = address + the badge (dictionary badge, small)
+  function datSlotHtml(col, addr, dictLink) {
+    // v3.23: the address and its EPD (the dictionary's way of writing a non-4B-aligned one), each copies on click;
+    // v3.24.1: the dictionary link at the end of the address line (alone on the next line when the line is full)
+    var ep = toEpd(addr);
+    var epdText = 'EPD ' + ep.epd + (ep.rem ? ' (+' + ep.rem + 'B)' : '');
+    var link = dictLink ? ' <span class="dat-dict-at">· ' + dictLink + '</span>' : '';
+    var slot = '<button type="button" class="copy-inline" data-copy="' + esc(fmtHex(addr)) + '">' + esc(fmtHex(addr)) + '</button> · ' + col.width + 'B' + link +
+      ' <span class="dat-epd"><button type="button" class="copy-inline" data-copy="' + ep.epd + '">' + esc(epdText) + '</button></span>';
+    if (!col.perm || col.perm === 'RW') return slot;
+    var badge = '<span class="dat-perm">' + renderPermBadge(col.perm) + '</span>';
+    return col.perm === 'N/A' ? badge + (dictLink ? ' ' + dictLink : '') : slot + ' ' + badge;
+  }
+
+  /* v3.21 orders.dat item notes (order_text.txt): 하는 일 with the cycle tag, 끝나는 때 (when there is one), the rule lines;
+     an 'Order name(number)' run of the table's names is a link to that item */
+  var DAT_ORDER_RUNS = { a: '한 번', b: '프레임마다', c: '9프레임마다', '-': '처리 없음' };
+
+  function datOrderLinks(text) {
+    var t = state.datTables.get('orders');
+    if (!t) return esc(text);
+    if (!t._links) {
+      t._links = t.names.map(function (n, i) { return [n ? n + '(' + i + ')' : '', i]; }).filter(function (x) { return x[0]; })
+        .sort(function (a, b) { return b[0].length - a[0].length; });
+    }
+    var out = '';
+    var plain = '';
+    var pos = 0;
+    while (pos < text.length) {
+      var hit = null;
+      for (var k = 0; k < t._links.length; k++) {
+        if (text.substr(pos, t._links[k][0].length) === t._links[k][0]) { hit = t._links[k]; break; }
+      }
+      if (hit) {
+        out += esc(plain) + '<button type="button" class="trg-val-link dat-link" data-dat-go="orders:' + hit[1] + '">' + esc(hit[0]) + '</button>';
+        plain = '';
+        pos += hit[0].length;
+      } else {
+        plain += text.charAt(pos);
+        pos += 1;
+      }
+    }
+    return out + esc(plain);
+  }
+
+  function datOrderText(text) {
+    return '<span data-tr-whole="orders" data-ko="' + esc(text) + '">' + datOrderLinks(text) + '</span>';
+  }
+
+  function datOrderHtml(t, i) {
+    var o = t.orders[i];
+    return '<div class="dat-order" data-tr-sec="orders">' +
+      '<div class="detail-section">' +
+        '<div class="detail-sec-title dat-order-head"><span>하는 일</span><span class="trg-tag">' + esc(DAT_ORDER_RUNS[o[0]] || '') + '</span></div>' +
+        '<div class="trg-card"><p class="trg-p">' + datOrderText(o[1]) + '</p></div>' +
+      '</div>' +
+      (o[2]
+        ? '<div class="detail-section"><div class="detail-sec-title">끝나는 때</div><div class="trg-card"><p class="trg-p">' + datOrderText(o[2]) + '</p></div></div>'
+        : '') +
+      (t.orderNotes || []).map(function (n) {
+        return '<p class="dat-order-note"><span>' + esc(n[0]) + '</span>: ' + datOrderText(n[1]) + '</p>';
+      }).join('') +
+    '</div>';
+  }
+
+  function datDetailBody(t, i) {
+    var html = t.id === 'orders' && Array.isArray(t.orders) && t.orders[i] ? datOrderHtml(t, i) : '';
+    for (var g = 0; g < t.groups.length; g++) {
+      var trs = '';
+      var names = t.groups[g][1];
+      for (var k = 0; k < names.length; k++) {
+        var col = t._col[names[k]];
+        var v = col ? datRaw(col, i) : null;
+        if (v === null) continue;
+        var addr = col.address + (i - col.first) * col.width;
+        trs +=
+          '<tr>' +
+            '<td class="trg-arg-name" data-dat-col="' + esc(col.name) + '">' + datColNameHtml(col) + '</td>' +
+            '<td class="trg-arg-slot mono">' + datSlotHtml(col, addr, datDictLink(t, col)) + '</td>' +
+            '<td class="dat-val">' + datValueHtml(col, v) + '</td>' +
+          '</tr>';
+        if (col.kind === 'flags') {
+          // Named bits from the column definition plus the names dat_text adds, in mask order
+          var on = (col.bits || []).concat(col.extraBits || []).filter(function (b) { return (Number(v) & b[0]) !== 0; })
+            .sort(function (a, b2) { return a[0] - b2[0]; });
+          if (on.length) {
+            trs += '<tr class="dat-bits"><td colspan="3">' + on.map(function (b) {
+              return '<div class="dat-bit"><span class="mono">' + datHex(b[0]) + '</span> ' + esc(b[1]) + '</div>';
+            }).join('') + '</td></tr>';
+          }
+        }
+      }
+      if (trs) {
+        html +=
+          '<div class="detail-section">' +
+            '<div class="detail-sec-title">' + esc(t.groups[g][0]) + '</div>' +
+            '<div class="trg-card"><table class="trg-arg-table dat-dtable"><tbody>' + trs + '</tbody></table></div>' +
+          '</div>';
+      }
+    }
+    return html;
+  }
+
+  function datTop() {
+    var s = state.dat.stack;
+    return s.length ? s[s.length - 1] : null;
+  }
+
+  function datHeadTag(entry) {
+    return '<div class="trg-tag mono">' + esc(entry.t) + ' ' + entry.i + '</div>';
+  }
+
+  function datPrevName() {
+    var s = state.dat.stack;
+    if (s.length < 2) return '';
+    var p = s[s.length - 2];
+    return datItemName(state.datTables.get(p.t), p.i);
+  }
+
+  // PC right panel (same parts as the Triggers panel)
+  function datPanel() {
+    var top = datTop();
+    var t = top ? state.datTables.get(top.t) : null;
+    if (!t) return '';
+    var prev = datPrevName();
+    return (
+      '<aside class="trg-aside dat-aside" aria-label="' + esc(datItemName(t, top.i)) + '">' +
+        '<div class="trg-aside-head">' +
+          '<div class="trg-aside-title">' +
+            (prev ? '<button type="button" class="u-modal-back" data-dat-back>‹ ' + esc(prev) + '</button>' : '') +
+            '<h2 class="trg-detail-title">' + esc(datItemName(t, top.i)) + '</h2>' +
+            datHeadTag(top) +
+          '</div>' +
+          '<button type="button" class="icon-btn" data-dat-close aria-label="닫기">' +
+            '<svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">' +
+              '<path d="M4 4l8 8M12 4l-8 8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>' +
+            '</svg>' +
+          '</button>' +
+        '</div>' +
+        '<div class="trg-aside-body">' + datDetailBody(t, top.i) + '</div>' +
+      '</aside>'
+    );
+  }
+
+  function datSelectedRow() {
+    var s = state.dat.stack;
+    return s.length && s[0].t === state.dat.table ? s[0].i : -1;
+  }
+
+  function datRowHtml(t, it, compact, sel) {
+    var sums = t._summaryCols.map(function (sc) {
+      var v = datRaw(sc[0], it.i);
+      return v === null ? '' : datPlain(sc[0], v);
+    });
+    if (compact) {
+      var line = t._summaryCols.map(function (sc, k) { return sc[1] + ' ' + sums[k]; }).join(' · ');
+      return (
+        '<button type="button" class="trg-item dat-item" data-dat-row="' + it.i + '">' +
+          '<span class="trg-no mono">' + it.i + '</span>' +
+          '<span class="trg-mid">' +
+            '<span class="trg-name">' + datNameHtml(it.name) + '</span>' +
+            (line ? '<span class="trg-args mono">' + esc(line) + '</span>' : '') +
+          '</span>' +
+        '</button>'
+      );
+    }
+    return (
+      '<tr class="trg-tr' + (it.i === sel ? ' selected' : '') + '" data-dat-row="' + it.i + '" tabindex="0">' +
+        '<td class="trg-no mono">' + it.i + '</td>' +
+        '<td><span class="trg-name">' + datNameHtml(it.name) + '</span></td>' +
+        sums.map(function (s) { return '<td class="dat-num mono">' + esc(s) + '</td>'; }).join('') +
+      '</tr>'
+    );
+  }
+
+  function datRender(list) {
+    var t = datCurrent();
+    var compact = trgIsCompact();
+    state.dat.list = list;
+    state.dat.compact = compact;
+    state.dat.shown = 0;
+    if (!t) return '';
+    if (!list.length) return '<div class="u-modal-empty">일치 없음</div>';
+    var sel = datSelectedRow();
+    var first = list.slice(0, DAT_BATCH);
+    state.dat.shown = first.length;
+    var rows = first.map(function (it) { return datRowHtml(t, it, compact, sel); }).join('');
+    var listHtml = compact
+      ? '<div class="trg-list dat-list" data-dat-rows>' + rows + '</div>'
+      : '<div class="section-table-wrap trg-table-wrap">' +
+          '<table class="sec-table trg-table dat-table">' +
+            '<thead><tr><th>번호</th><th>이름</th>' +
+              t._summaryCols.map(function (sc) { return '<th class="dat-num">' + esc(sc[1]) + '</th>'; }).join('') +
+            '</tr></thead>' +
+            '<tbody data-dat-rows>' + rows + '</tbody>' +
+          '</table>' +
+        '</div>';
+    var panel = !compact && state.dat.stack.length ? datPanel() : '';
+    return (
+      '<div class="trg-split' + (panel ? ' has-detail' : '') + '">' +
+        '<div class="trg-main">' + listHtml + '<div class="dat-sentinel" aria-hidden="true"></div></div>' +
+        panel +
+      '</div>'
+    );
+  }
+
+  var datObserver = null;
+
+  function datAppendBatch() {
+    var refs = state.sectionPanes && state.sectionPanes.dat;
+    var box = refs ? refs.body.querySelector('[data-dat-rows]') : null;
+    var t = datCurrent();
+    if (!box || !t || state.dat.shown >= state.dat.list.length) return;
+    var next = state.dat.list.slice(state.dat.shown, state.dat.shown + DAT_BATCH);
+    var sel = datSelectedRow();
+    box.insertAdjacentHTML('beforeend', next.map(function (it) { return datRowHtml(t, it, state.dat.compact, sel); }).join(''));
+    state.dat.shown += next.length;
+  }
+
+  function datAfterRender(refs) {
+    var sentinel = refs.body.querySelector('.dat-sentinel');
+    if (!sentinel) return;
+    if (!('IntersectionObserver' in window)) {
+      while (state.dat.shown < state.dat.list.length) datAppendBatch();
+      return;
+    }
+    if (datObserver) datObserver.disconnect();
+    datObserver = new IntersectionObserver(function (entries) {
+      for (var e = 0; e < entries.length; e++) {
+        if (entries[e].isIntersecting && state.section === 'dat') datAppendBatch();
+      }
+    }, { rootMargin: '600px 0px' });
+    datObserver.observe(sentinel);
+  }
+
+  // Detail changes on PC redraw only the right panel and the row mark, so the long list keeps its place
+  function datRefreshPanel() {
+    var refs = state.sectionPanes && state.sectionPanes.dat;
+    var split = refs ? refs.body.querySelector('.trg-split') : null;
+    if (!split) return;
+    var old = split.querySelector('.dat-aside');
+    var html = !state.dat.compact && state.dat.stack.length ? datPanel() : '';
+    if (old) old.remove();
+    if (html) split.insertAdjacentHTML('beforeend', html);
+    split.classList.toggle('has-detail', Boolean(html));
+    var sel = datSelectedRow();
+    var trs = split.querySelectorAll('tr[data-dat-row]');
+    for (var k = 0; k < trs.length; k++) {
+      trs[k].classList.toggle('selected', parseInt(trs[k].getAttribute('data-dat-row'), 10) === sel);
+    }
+  }
+
+  // Mobile: the common sheet shows the top of the stack; '‹ <previous>' steps back one item
+  function datOpenSheet(opener) {
+    var top = datTop();
+    var t = top ? state.datTables.get(top.t) : null;
+    if (!t) return;
+    var prev = datPrevName();
+    openModal({
+      title: datItemName(t, top.i),
+      subtitleHtml: datHeadTag(top),
+      back: prev,
+      onBack: function () { datStep(-1); },
+      body: '<div class="trg-detail-body">' + datDetailBody(t, top.i) + '</div>',
+      size: 'md',
+      tall: true,
+      opener: opener,
+      onClose: function () { state.dat.stack = []; }
+    });
+  }
+
+  function datShow(opener) {
+    if (trgIsCompact()) datOpenSheet(opener);
+    else datRefreshPanel();
+  }
+
+  // +1 with an entry: step into a linked item; -1: one step back
+  function datStep(dir, entry, opener) {
+    if (dir > 0) state.dat.stack.push(entry);
+    else if (state.dat.stack.length > 1) state.dat.stack.pop();
+    datShow(opener);
+  }
+
+  function datParseGo(s) {
+    var m = /^([a-z]+):(\d+)$/.exec(s || '');
+    return m && state.datTables.has(m[1]) ? { t: m[1], i: parseInt(m[2], 10) } : null;
+  }
+
+  function datBarExtra() {
+    var t = datCurrent();
+    if (!t) return '';
+    var segs = '';
+    state.datTables.forEach(function (x) {
+      var on = x.id === t.id;
+      segs +=
+        '<button type="button" class="segmented-btn' + (on ? ' active' : '') + '" data-dat-table="' + esc(x.id) + '" aria-pressed="' + on + '">' +
+          esc(x.id) + ' <span class="mono">' + x.rows + '</span>' +
+        '</button>';
+    });
+    return (
+      '<button type="button" class="dat-pick" data-dat-pick aria-haspopup="dialog" aria-controls="dat-sheet">' +
+        '<span class="dat-pick-name">' + esc(t.id) + '</span> <span class="mono">' + t.rows + '</span>' +
+        '<span class="scope-caret" aria-hidden="true">▾</span>' +
+      '</button>' +
+      '<div class="segmented trg-seg dat-seg" role="group" aria-label="표">' + segs + '</div>'
+    );
+  }
+
+  function datSetTable(id) {
+    if (!state.datTables.has(id) || id === state.dat.table) return;
+    state.dat.table = id;
+    var sec = getSection('dat');
+    if (sec && state.section === 'dat') renderSection(sec);
+    if (!state.scrollLocked) window.scrollTo(0, 0);
+  }
+
+  function renderDatSheet() {
+    if (!els.datSheetBody) return;
+    var html = '';
+    state.datTables.forEach(function (x) {
+      var on = x.id === state.dat.table;
+      html +=
+        '<button type="button" class="section-sheet-item dat-sheet-item' + (on ? ' active' : '') + '" data-dat-table="' + esc(x.id) + '"' +
+        (on ? ' aria-current="true"' : '') + '>' +
+          '<span class="section-sheet-name">' + esc(x.id) + '</span>' +
+          '<span class="dat-sheet-n mono">' + x.rows + '</span>' +
+        '</button>';
+    });
+    els.datSheetBody.innerHTML = html;
+  }
+
+  function openDatSheet(opener) {
+    if (!els.datSheet) return;
+    renderDatSheet();
+    els.datSheet.hidden = false;
+    pushOverlayEntry('datsheet', opener || null, null);
+    syncLayoutClasses();
+    var cur = els.datSheetBody.querySelector('.dat-sheet-item.active');
+    if (cur) cur.focus();
+  }
+
+  function closeDatSheet() {
+    requestCloseOverlay('datsheet');
+  }
+
+  // Clicks inside the DAT pane; true when handled
+  function datHandleClick(e) {
+    var pick = e.target.closest('[data-dat-pick]');
+    if (pick) {
+      openDatSheet(pick);
+      return true;
+    }
+    var tbl = e.target.closest('[data-dat-table]');
+    if (tbl) {
+      datSetTable(tbl.getAttribute('data-dat-table'));
+      return true;
+    }
+    if (e.target.closest('[data-dat-close]')) {
+      state.dat.stack = [];
+      datRefreshPanel();
+      return true;
+    }
+    if (e.target.closest('[data-dat-back]')) {
+      datStep(-1);
+      return true;
+    }
+    var go = e.target.closest('[data-dat-go]');
+    if (go) {
+      var entry = datParseGo(go.getAttribute('data-dat-go'));
+      if (entry) datStep(1, entry, go);
+      return true;
+    }
+    var row = e.target.closest('[data-dat-row]');
+    if (row) {
+      state.dat.stack = [{ t: state.dat.table, i: parseInt(row.getAttribute('data-dat-row'), 10) }];
+      datShow(row);
+      return true;
+    }
+    var iscGo = e.target.closest('[data-isc-go]');
+    if (iscGo) {
+      xsecGo({ sec: 'iscript', mode: 'scripts', isc: [{ k: 'script', s: parseInt(iscGo.getAttribute('data-isc-go'), 10) }] }, iscGo);
+      return true;
+    }
+    var tblGo = e.target.closest('[data-tbl-go]');
+    if (tblGo) {
+      xsecGo({ sec: 'tbl', tbl: parseInt(tblGo.getAttribute('data-tbl-go'), 10) }, tblGo);
+      return true;
+    }
+    return false;
+  }
+
+  /* CHK section: the Scenario.chk sections of chk_text.txt in file order, grouped by runs of one group title.
+     Filter only; a section opens its fields (name · offset · size · value) and how the game reads it. */
+  function preprocessChk(d) {
+    state.chkSections = d && Array.isArray(d.sections) ? d.sections : [];
+    state.chkById = new Map();
+    state.chkSections.forEach(function (s) {
+      s._hay = [s.id, s.desc].concat(s.fields.map(function (f) { return f.name; })).join('\n').toLowerCase();
+      state.chkById.set(s.id, s);
+    });
+  }
+
+  function chkSection(id) {
+    return (state.chkById && state.chkById.get(id)) || null;
+  }
+
+  function chkSectionSummary() {
+    return '구역 ' + state.chkSections.length;
+  }
+
+  function chkItems() {
+    return state.chkSections;
+  }
+
+  // Every token must be in the section name, its meaning or one of its field names
+  function chkMatch(pq) {
+    var tokens = String(pq.raw || '').toLowerCase().split(/\s+/).filter(Boolean);
+    return state.chkSections.filter(function (s) {
+      for (var k = 0; k < tokens.length; k++) {
+        if (s._hay.indexOf(tokens[k]) === -1) return false;
+      }
+      return true;
+    });
+  }
+
+  function chkMark(s) {
+    return s.skip ? '<span class="trg-mark trg-mark-skip">게임이 안 읽음</span>' : '';
+  }
+
+  // Addresses with a dictionary row link to it (as in Triggers 구조); the rest of the text stays as written
+  function chkText(text) {
+    return esc(tr(text)).replace(/0x[0-9A-Fa-f]{6,8}\b/g, function (hex) { return trgAddr(hex); });
+  }
+
+  function chkValueHtml(f) {
+    if (f.dat) {
+      var ct = state.datTables.get(f.dat);
+      var cc = f.col && ct ? ct._col[f.col] : null;
+      return '<button type="button" class="trg-val-link chk-link" data-chk-dat="' + esc(f.dat) + '">' +
+        esc(f.dat + (cc ? ' ' + cc.en : '')) + ' ›</button>';
+    }
+    if (f.trg) return '<button type="button" class="trg-val-link chk-link" data-chk-trg="' + esc(f.trg) + '">Triggers 구조 ›</button>';
+    return f.text ? chkText(f.text) : '';
+  }
+
+  function chkHeadSub(s) {
+    return '<div class="trg-ko">' + esc(s.desc) + '</div>' +
+      '<div class="trg-tag chk-tag"><span class="mono">' + esc(s.size) + '</span>' + (s.skip ? ' ' + chkMark(s) : '') + '</div>';
+  }
+
+  function chkDetailBody(s) {
+    var trs = s.fields.map(function (f) {
+      return (
+        '<tr>' +
+          '<td class="trg-arg-name">' + esc(f.name).replace(/([a-z])([A-Z])/g, '$1<wbr>$2') + '</td>' +
+          '<td class="trg-arg-slot mono">' + (f.at ? esc(f.at + ' · ' + f.size) : '') + '</td>' +
+          '<td class="chk-val">' + chkValueHtml(f) + '</td>' +
+        '</tr>'
+      );
+    }).join('');
+    var html = trs
+      ? '<div class="detail-section">' +
+          '<div class="detail-sec-title">칸</div>' +
+          '<div class="trg-card"><table class="trg-arg-table dat-dtable chk-dtable"><tbody>' + trs + '</tbody></table></div>' +
+        '</div>'
+      : '';
+    if (s.read && s.read.length) {
+      html +=
+        '<div class="detail-section">' +
+          '<div class="detail-sec-title">읽는 방식</div>' +
+          '<div class="trg-card">' + s.read.map(function (p) { return '<p class="trg-p">' + chkText(p) + '</p>'; }).join('') + '</div>' +
+        '</div>';
+    }
+    if (s.id === 'COLR' || s.id === 'CRGB') html += '<div class="detail-section">' + clrLink('chk:' + s.id, 'trg-val-link chk-link') + '</div>';
+    if (topicLinks('chk:' + s.id)) html += '<div class="detail-section">' + topicLinks('chk:' + s.id) + '</div>';
+    return html;
+  }
+
+  // PC right panel (same parts as the Triggers / DAT / TBL panels)
+  function chkPanel(s) {
+    return (
+      '<aside class="trg-aside chk-aside" aria-label="' + esc(s.id) + '">' +
+        '<div class="trg-aside-head">' +
+          '<div class="trg-aside-title">' +
+            '<h2 class="trg-detail-title">' + esc(s.id) + '</h2>' +
+            chkHeadSub(s) +
+          '</div>' +
+          '<button type="button" class="icon-btn" data-chk-close aria-label="닫기">' +
+            '<svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">' +
+              '<path d="M4 4l8 8M12 4l-8 8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>' +
+            '</svg>' +
+          '</button>' +
+        '</div>' +
+        '<div class="trg-aside-body">' + chkDetailBody(s) + '</div>' +
+      '</aside>'
+    );
+  }
+
+  // Runs of one group title in the (filtered) list; a group with no section left is not drawn
+  function chkGroups(list) {
+    var groups = [];
+    for (var k = 0; k < list.length; k++) {
+      var g = groups.length ? groups[groups.length - 1] : null;
+      if (!g || g.title !== list[k].group) {
+        g = { title: list[k].group, items: [] };
+        groups.push(g);
+      }
+      g.items.push(list[k]);
+    }
+    return groups;
+  }
+
+  function chkRender(list) {
+    var compact = trgIsCompact();
+    state.chk.compact = compact;
+    if (!list.length) return '<div class="u-modal-empty">일치 없음</div>';
+    var groups = chkGroups(list);
+    var listHtml;
+    if (compact) {
+      listHtml = groups.map(function (g) {
+        return (
+          '<div class="chk-group-title">' + esc(g.title) + '</div>' +
+          '<div class="trg-list chk-list">' +
+            g.items.map(function (s) {
+              return (
+                '<button type="button" class="trg-item chk-item" data-chk-sec="' + esc(s.id) + '">' +
+                  '<span class="trg-mid">' +
+                    '<span class="chk-head"><span class="trg-name">' + esc(s.id) + '</span>' + chkMark(s) + '</span>' +
+                    '<span class="trg-ko">' + esc(s.desc) + '</span>' +
+                    '<span class="trg-args mono">' + esc(s.size) + '</span>' +
+                  '</span>' +
+                '</button>'
+              );
+            }).join('') +
+          '</div>'
+        );
+      }).join('');
+    } else {
+      listHtml =
+        '<div class="section-table-wrap trg-table-wrap">' +
+          '<table class="sec-table trg-table chk-table">' +
+            '<thead><tr><th>구역</th><th>뜻</th><th>크기</th></tr></thead>' +
+            '<tbody>' +
+              groups.map(function (g) {
+                return '<tr class="chk-group-row"><td colspan="3">' + esc(g.title) + '</td></tr>' +
+                  g.items.map(function (s) {
+                    return (
+                      '<tr class="trg-tr' + (s.id === state.chk.sel ? ' selected' : '') + '" data-chk-sec="' + esc(s.id) + '" tabindex="0">' +
+                        '<td class="chk-id"><span class="chk-head"><span class="trg-name">' + esc(s.id) + '</span>' + chkMark(s) + '</span></td>' +
+                        '<td class="trg-ko">' + esc(s.desc) + '</td>' +
+                        '<td class="chk-size mono">' + esc(s.size) + '</td>' +
+                      '</tr>'
+                    );
+                  }).join('');
+              }).join('') +
+            '</tbody>' +
+          '</table>' +
+        '</div>';
+    }
+    var sel = compact ? null : chkSection(state.chk.sel);
+    return (
+      '<div class="trg-split' + (sel ? ' has-detail' : '') + '">' +
+        '<div class="trg-main">' + listHtml + '</div>' +
+        (sel ? chkPanel(sel) : '') +
+      '</div>'
+    );
+  }
+
+  // PC: redraw only the right panel and the row mark
+  function chkRefreshPanel() {
+    var refs = state.sectionPanes && state.sectionPanes.chk;
+    var split = refs ? refs.body.querySelector('.trg-split') : null;
+    if (!split) return;
+    var old = split.querySelector('.chk-aside');
+    var sel = state.chk.compact ? null : chkSection(state.chk.sel);
+    if (old) old.remove();
+    if (sel) split.insertAdjacentHTML('beforeend', chkPanel(sel));
+    split.classList.toggle('has-detail', Boolean(sel));
+    var trs = split.querySelectorAll('tr[data-chk-sec]');
+    for (var k = 0; k < trs.length; k++) {
+      trs[k].classList.toggle('selected', trs[k].getAttribute('data-chk-sec') === state.chk.sel);
+    }
+  }
+
+  function chkOpenSheet(opener) {
+    var s = chkSection(state.chk.sel);
+    if (!s) return;
+    openModal({
+      title: s.id,
+      subtitleHtml: chkHeadSub(s),
+      body: '<div class="trg-detail-body">' + chkDetailBody(s) + '</div>',
+      size: 'md',
+      tall: true,
+      opener: opener,
+      onClose: function () { state.chk.sel = ''; }
+    });
+  }
+
+  // A field value that points somewhere: DAT (that table chosen) or the Triggers 구조 view; back returns here
+  function chkFollow(el) {
+    var dat = el.getAttribute('data-chk-dat');
+    if (dat) {
+      if (state.datTables.has(dat)) xsecGo({ sec: 'dat', table: dat, dat: [] }, el);
+      return;
+    }
+    if (el.getAttribute('data-chk-trg') === 'layout') xsecGo({ sec: 'triggers', mode: 'layout' }, el);
+  }
+
+  // Clicks inside the CHK pane; true when handled
+  function chkHandleClick(e) {
+    if (e.target.closest('[data-chk-close]')) {
+      state.chk.sel = '';
+      chkRefreshPanel();
+      return true;
+    }
+    var link = e.target.closest('[data-chk-dat], [data-chk-trg]');
+    if (link) {
+      chkFollow(link);
+      return true;
+    }
+    var rowLink = e.target.closest('[data-trg-row]');
+    if (rowLink) {
+      trgOpenDictRow(rowLink.getAttribute('data-trg-row'), rowLink);
+      return true;
+    }
+    var row = e.target.closest('[data-chk-sec]');
+    if (row) {
+      state.chk.sel = row.getAttribute('data-chk-sec');
+      if (trgIsCompact()) chkOpenSheet(row);
+      else chkRefreshPanel();
+      return true;
+    }
+    return false;
+  }
+
+  /* TBL section: the stat_txt strings (number from 1 · English text · key). Filter only, list in batches,
+     detail = the raw text (control codes as hex chips) and the DAT items whose value is this number. */
+  // Screen text: a control code as the second character drops the first two characters,
+  // the text ends at the first NUL, a line break becomes one space, the other codes below 0x20 go
+  function tblShow(s) {
+    var t = String(s || '');
+    if (t.length >= 2 && t.charCodeAt(1) < 0x08) t = t.slice(2);
+    var z = t.indexOf('\u0000');
+    if (z >= 0) t = t.slice(0, z);
+    return t.replace(/\s*\n\s*/g, ' ').replace(/[\u0000-\u001f]/g, '').trim();
+  }
+
+  function preprocessTbl(d) {
+    var lines = d && Array.isArray(d.stat_txt) ? d.stat_txt : [];
+    state.tblItems = lines.map(function (ln, k) {
+      var en = tblShow(ln[1]);
+      return { n: k + 1, key: ln[0], en: ln[1], enD: en, _hay: (ln[0] + '\n' + en).toLowerCase() };
+    });
+    // Number -> the DAT items using it, in table · item · column order
+    state.tblUses = new Map();
+    state.datTables.forEach(function (t) {
+      var cols = t.cols.filter(function (c) { return c.tbl; });
+      for (var i = 0; i < t.rows && cols.length; i++) {
+        for (var c = 0; c < cols.length; c++) {
+          var v = datRaw(cols[c], i);
+          if (v === null || v < 1 || v > state.tblItems.length) continue;
+          if (!state.tblUses.has(v)) state.tblUses.set(v, []);
+          state.tblUses.get(v).push({ t: t.id, i: i, col: cols[c] });
+        }
+      }
+    });
+  }
+
+  function tblItem(n) {
+    return n >= 1 && n <= state.tblItems.length ? state.tblItems[n - 1] : null;
+  }
+
+  function tblSectionSummary() {
+    return 'stat_txt ' + state.tblItems.length;
+  }
+
+  function tblItems() {
+    return state.tblItems;
+  }
+
+  // Number = whole-token string number; other tokens = substring of the key or the screen text
+  function tblMatch(pq) {
+    var tokens = String(pq.raw || '').toLowerCase().split(/\s+/).filter(Boolean);
+    return state.tblItems.filter(function (it) {
+      for (var k = 0; k < tokens.length; k++) {
+        var tok = tokens[k];
+        if (/^\d+$/.test(tok) ? it.n !== parseInt(tok, 10) : it._hay.indexOf(tok) === -1) return false;
+      }
+      return true;
+    });
+  }
+
+  // Raw text with every code below 0x20 as a two-digit hex chip
+  function tblRawHtml(s) {
+    return esc(s).replace(/[\u0000-\u001f]/g, function (ch) {
+      var h = ch.charCodeAt(0).toString(16).toUpperCase();
+      return '<span class="tbl-cc mono">' + (h.length < 2 ? '0' + h : h) + '</span>';
+    });
+  }
+
+  function tblHeadSub(it) {
+    return '<div class="trg-tag mono">stat_txt ' + it.n + ' · ' + esc(it.key) + '</div>';
+  }
+
+  function tblDetailBody(it) {
+    var html =
+      '<div class="detail-section">' +
+        '<div class="detail-sec-title">원문</div>' +
+        '<div class="trg-card"><p class="trg-p tbl-raw">' + tblRawHtml(it.en) + '</p></div>' +
+      '</div>';
+    var uses = state.tblUses.get(it.n) || [];
+    if (!uses.length) return html;
+    var trs = uses.map(function (u) {
+      return (
+        '<tr>' +
+          '<td class="trg-arg-name" data-dat-col="' + esc(u.col.name) + '">' + datColNameHtml(u.col) + '</td>' +
+          '<td class="dat-val">' +
+            '<button type="button" class="trg-val-link dat-link" data-tbl-dat="' + esc(u.t + ':' + u.i) + '">' +
+              '<span class="dat-ln mono">' + esc(u.t) + ' ' + u.i + '</span> ' + datNameHtml(datItemName(state.datTables.get(u.t), u.i)) + ' ›' +
+            '</button>' +
+          '</td>' +
+        '</tr>'
+      );
+    }).join('');
+    return html +
+      '<div class="detail-section">' +
+        '<div class="detail-sec-title">쓰는 곳</div>' +
+        '<div class="trg-card"><table class="trg-arg-table dat-dtable tbl-uses"><tbody>' + trs + '</tbody></table></div>' +
+      '</div>';
+  }
+
+  // PC right panel (same parts as the Triggers / DAT panels)
+  function tblPanel(it) {
+    return (
+      '<aside class="trg-aside tbl-aside" aria-label="' + esc(it.enD || it.key) + '">' +
+        '<div class="trg-aside-head">' +
+          '<div class="trg-aside-title">' +
+            '<h2 class="trg-detail-title">' + esc(it.enD) + '</h2>' +
+            tblHeadSub(it) +
+          '</div>' +
+          '<button type="button" class="icon-btn" data-tbl-close aria-label="닫기">' +
+            '<svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">' +
+              '<path d="M4 4l8 8M12 4l-8 8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>' +
+            '</svg>' +
+          '</button>' +
+        '</div>' +
+        '<div class="trg-aside-body">' + tblDetailBody(it) + '</div>' +
+      '</aside>'
+    );
+  }
+
+  function tblRowHtml(it, compact) {
+    if (compact) {
+      return (
+        '<button type="button" class="trg-item tbl-item" data-tbl-row="' + it.n + '">' +
+          '<span class="trg-no mono">' + it.n + '</span>' +
+          '<span class="trg-mid">' +
+            '<span class="trg-name">' + esc(it.enD) + '</span>' +
+          '</span>' +
+        '</button>'
+      );
+    }
+    return (
+      '<tr class="trg-tr' + (it.n === state.tbl.sel ? ' selected' : '') + '" data-tbl-row="' + it.n + '" tabindex="0">' +
+        '<td class="trg-no mono">' + it.n + '</td>' +
+        '<td><span class="trg-name">' + esc(it.enD) + '</span></td>' +
+        '<td class="tbl-key mono">' + esc(it.key) + '</td>' +
+      '</tr>'
+    );
+  }
+
+  function tblRender(list) {
+    var compact = trgIsCompact();
+    state.tbl.list = list;
+    state.tbl.compact = compact;
+    state.tbl.shown = 0;
+    if (!list.length) return '<div class="u-modal-empty">일치 없음</div>';
+    var first = list.slice(0, DAT_BATCH);
+    state.tbl.shown = first.length;
+    var rows = first.map(function (it) { return tblRowHtml(it, compact); }).join('');
+    var listHtml = compact
+      ? '<div class="trg-list tbl-list" data-tbl-rows>' + rows + '</div>'
+      : '<div class="section-table-wrap trg-table-wrap">' +
+          '<table class="sec-table trg-table tbl-table">' +
+            '<thead><tr><th>번호</th><th>문자열</th><th>키</th></tr></thead>' +
+            '<tbody data-tbl-rows>' + rows + '</tbody>' +
+          '</table>' +
+        '</div>';
+    var sel = compact ? null : tblItem(state.tbl.sel);
+    return (
+      '<div class="trg-split' + (sel ? ' has-detail' : '') + '">' +
+        '<div class="trg-main">' + listHtml + '<div class="tbl-sentinel" aria-hidden="true"></div></div>' +
+        (sel ? tblPanel(sel) : '') +
+      '</div>'
+    );
+  }
+
+  var tblObserver = null;
+
+  function tblAppendBatch() {
+    var refs = state.sectionPanes && state.sectionPanes.tbl;
+    var box = refs ? refs.body.querySelector('[data-tbl-rows]') : null;
+    if (!box || state.tbl.shown >= state.tbl.list.length) return;
+    var next = state.tbl.list.slice(state.tbl.shown, state.tbl.shown + DAT_BATCH);
+    box.insertAdjacentHTML('beforeend', next.map(function (it) { return tblRowHtml(it, state.tbl.compact); }).join(''));
+    state.tbl.shown += next.length;
+  }
+
+  function tblAfterRender(refs) {
+    var sentinel = refs.body.querySelector('.tbl-sentinel');
+    if (!sentinel) return;
+    if (!('IntersectionObserver' in window)) {
+      while (state.tbl.shown < state.tbl.list.length) tblAppendBatch();
+      return;
+    }
+    if (tblObserver) tblObserver.disconnect();
+    tblObserver = new IntersectionObserver(function (entries) {
+      for (var e = 0; e < entries.length; e++) {
+        if (entries[e].isIntersecting && state.section === 'tbl') tblAppendBatch();
+      }
+    }, { rootMargin: '600px 0px' });
+    tblObserver.observe(sentinel);
+  }
+
+  // PC: redraw only the right panel and the row mark, so the long list keeps its place
+  function tblRefreshPanel() {
+    var refs = state.sectionPanes && state.sectionPanes.tbl;
+    var split = refs ? refs.body.querySelector('.trg-split') : null;
+    if (!split) return;
+    var old = split.querySelector('.tbl-aside');
+    var sel = state.tbl.compact ? null : tblItem(state.tbl.sel);
+    if (old) old.remove();
+    if (sel) split.insertAdjacentHTML('beforeend', tblPanel(sel));
+    split.classList.toggle('has-detail', Boolean(sel));
+    var trs = split.querySelectorAll('tr[data-tbl-row]');
+    for (var k = 0; k < trs.length; k++) {
+      trs[k].classList.toggle('selected', parseInt(trs[k].getAttribute('data-tbl-row'), 10) === state.tbl.sel);
+    }
+  }
+
+  function tblOpenSheet(opener) {
+    var it = tblItem(state.tbl.sel);
+    if (!it) return;
+    openModal({
+      title: it.enD,
+      subtitleHtml: tblHeadSub(it),
+      body: '<div class="trg-detail-body">' + tblDetailBody(it) + '</div>',
+      size: 'md',
+      tall: true,
+      opener: opener,
+      onClose: function () { state.tbl.sel = 0; }
+    });
+  }
+
+  function tblShowDetail(opener) {
+    if (trgIsCompact()) tblOpenSheet(opener);
+    else tblRefreshPanel();
+  }
+
+  function tblParseDat(s) {
+    var m = /^([a-z]+):(\d+)$/.exec(s || '');
+    return m && state.datTables.has(m[1]) ? { t: m[1], i: parseInt(m[2], 10) } : null;
+  }
+
+  // Clicks inside the TBL pane; true when handled
+  function tblHandleClick(e) {
+    if (e.target.closest('[data-tbl-close]')) {
+      state.tbl.sel = 0;
+      tblRefreshPanel();
+      return true;
+    }
+    var use = e.target.closest('[data-tbl-dat]');
+    if (use) {
+      var entry = tblParseDat(use.getAttribute('data-tbl-dat'));
+      if (entry) xsecGo({ sec: 'dat', dat: [entry] }, use);
+      return true;
+    }
+    var row = e.target.closest('[data-tbl-row]');
+    if (row) {
+      state.tbl.sel = parseInt(row.getAttribute('data-tbl-row'), 10);
+      tblShowDetail(row);
+      return true;
+    }
+    return false;
+  }
+
+  /* Steps between the CHK, TBL and DAT details (and CHK -> Triggers 구조) keep browser back: the view being left
+     writes its detail into its own history entry (xsec), the new view gets a new entry, and popstate redraws
+     whichever entry it lands on. On phones the detail sheet shares that entry; its close button stays in the
+     section (no step back). x = { sec, dat: [{ t, i }], table } | { sec: 'tbl', tbl } | { sec: 'chk', chk } | { sec: 'triggers', mode } */
+  function xsecSnapshot() {
+    if (state.section === 'dict') return { sec: 'dict', row: !els.detailPanel.hidden && state.selectedId ? state.selectedId : '' };  // v3.24
+    if (state.section === 'dat') {
+      return { sec: 'dat', table: state.dat.table, dat: state.dat.stack.map(function (s) { return { t: s.t, i: s.i }; }) };
+    }
+    if (state.section === 'tbl') return { sec: 'tbl', tbl: state.tbl.sel };
+    if (state.section === 'chk') return { sec: 'chk', chk: state.chk.sel };
+    if (state.section === 'ai') {
+      return { sec: 'ai', mode: state.ai.mode, ai: state.ai.stack.map(function (e) { return Object.assign({}, e); }) };
+    }
+    // Triggers (an AI script value row): the open detail / value list, PC panel or phone sheet
+    if (state.section === 'triggers') {
+      return trgIsCompact()
+        ? { sec: 'triggers', mode: state.trg.mode, sel: state.trg.sheetOp, view: state.trg.sheetArg }
+        : { sec: 'triggers', mode: state.trg.mode, sel: state.trg.sel, view: state.trg.view };
+    }
+    if (state.section === 'iscript') {
+      return { sec: 'iscript', mode: state.isc.mode, isc: state.isc.stack.map(function (e) { return Object.assign({}, e); }) };
+    }
+    return null;
+  }
+
+  function xsecShow(x, opener, push, landed) {
+    while (state.overlayStack.length) closeOverlayDirect(state.overlayStack[state.overlayStack.length - 1].type, false);
+    if (x.sec === 'dict') {  // v3.24: back to the dictionary a link left, with the detail it showed
+      setSection('dict', { updateHash: false });
+      if (x.row && state.rowById.has(x.row)) {
+        openDetail(x.row, false);
+        state.overlayStack.push({ type: 'detail', opener: null, pushed: false });
+      }
+      syncLayoutClasses();
+      return;
+    }
+    var has = false;
+    if (x.sec === 'dat') {
+      state.dat.stack = (x.dat || []).filter(function (s) { return state.datTables.has(s.t); }).map(function (s) { return { t: s.t, i: s.i }; });
+      if (x.table && state.datTables.has(x.table)) state.dat.table = x.table;
+      if (state.dat.stack.length) state.dat.table = state.dat.stack[0].t;
+      has = state.dat.stack.length > 0;
+    } else if (x.sec === 'tbl') {
+      state.tbl.sel = tblItem(x.tbl) ? x.tbl : 0;
+      has = state.tbl.sel > 0;
+    } else if (x.sec === 'chk') {
+      state.chk.sel = chkSection(x.chk) ? x.chk : '';
+      has = Boolean(state.chk.sel);
+    } else if (x.sec === 'iscript') {
+      if (x.mode) state.isc.mode = x.mode;
+      state.isc.more = false;
+      state.isc.stack = (x.isc || []).filter(function (e) { return e.k === 'op' ? Boolean(state.iscOps[e.op]) : state.iscById.has(e.s); })
+        .map(function (e) { return Object.assign({}, e); });
+      has = state.isc.stack.length > 0;
+    } else if (x.sec === 'ai') {
+      if (x.mode) state.ai.mode = x.mode;
+      state.ai.more = false;
+      state.ai.stack = (x.ai || []).filter(function (e) { return e.k === 'op' ? Boolean(state.aiOps[e.op]) : Boolean(state.aiScripts[e.i]); })
+        .map(function (e) { return Object.assign({}, e); });
+      has = state.ai.stack.length > 0;
+    } else if (x.sec === 'triggers') {
+      if (x.mode) state.trg.mode = x.mode;
+      var trgOp = x.sel ? state.trgOps.get(x.sel) : null;
+      state.trg.sel = trgOp && !trgIsCompact() ? x.sel : '';
+      state.trg.view = trgOp && typeof x.view === 'number' ? x.view : -1;
+      state.trg.vq = '';
+      state.trg.sheetOp = trgOp ? x.sel : '';
+      state.trg.sheetArg = state.trg.view;
+      has = Boolean(trgOp);
+    }
+    setSection(x.sec, { updateHash: false });
+    if (has && trgIsCompact()) {
+      // The sheet uses this history entry (pushed below, or the one popstate landed on)
+      var own = push || !landed || !landed.depth || Boolean(landed.arrived);
+      state.overlayStack.push({ type: 'common', opener: opener || null, pushed: true, xsec: own });
+      if (x.sec === 'dat') datOpenSheet(opener);
+      else if (x.sec === 'tbl') tblOpenSheet(opener);
+      else if (x.sec === 'chk') chkOpenSheet(opener);
+      else if (x.sec === 'ai') aiOpenSheet(opener);
+      else if (x.sec === 'triggers') {
+        var sheetOp = state.trgOps.get(state.trg.sheetOp);
+        if (state.trg.sheetArg >= 0) trgOpenValues(sheetOp, state.trg.sheetArg, opener);
+        else trgOpenSheet(sheetOp, opener);
+        state.trg.view = -1;
+      }
+      else iscOpenSheet(opener);
+    }
+    if (push) {
+      try {
+        history.pushState({ depth: state.overlayStack.length, xsec: x, arrived: true }, '', '#' + x.sec);
+      } catch (e) {}
+    }
+    syncLayoutClasses();
+  }
+
+  function xsecGo(x, opener) {
+    var cur = xsecSnapshot();
+    if (cur) {
+      try {
+        var st = Object.assign({}, history.state || {}, { xsec: cur });
+        history.replaceState(st, '', window.location.hash || ('#' + cur.sec));
+      } catch (e) {}
+    }
+    xsecShow(x, opener, true, null);
+  }
+
+  /* AI Script section: the aiscript.bin / bwscript.bin scripts (aiscript/ tables) with the text of ai_text.txt.
+     Toggle 스크립트 | 명령 | 규칙. A script opens its command lines from the body, an op its text and the scripts
+     reaching it, a jump position the run from there; all in the same detail place ('‹' steps back one screen). */
+  var AI_USE_PAGE = 60;
+  var AI_LINE_PAGE = 300;
+  var AI_ARG_LABEL = { B: '1B', W: '2B', D: '4B', L: '자리', U: '유닛', G: '업그레이드', T: '기술', S: '글', X: '2B 건너뜀' };
+  var AI_DAT_ARGS = { U: 'units', G: 'upgrades', T: 'techdata' };
+
+  function preprocessAi(d) {
+    var ai = d || {};
+    state.aiData = ai;
+    var loc = {};
+    (ai.loc || []).forEach(function (n) { loc[n] = true; });
+    state.aiOps = (ai.ops || []).map(function (o, k) {
+      var does = (ai.does || {})[String(k)] || [];
+      return { num: k, name: o[0], letters: o[1] ? o[1].split(' ') : [], end: Boolean(o[2]), does: does, loc: Boolean(loc[k]),
+        _hay: (o[0] + '\n' + does.join('\n')).toLowerCase() };
+    });
+    state.aiCode = (ai.code || []).map(function (lines) {
+      var m = new Map();
+      lines.forEach(function (c) { m.set(c[0], c); });
+      return m;
+    });
+    // Long names: the Triggers AI script value table (the one copy of the name list)
+    var names = {};
+    var vt = state.trgValues && state.trgValues.aiScript;
+    (vt ? vt.items : []).forEach(function (it) { names[it[0]] = it[it.length - 1]; });
+    state.aiScripts = (ai.scripts || []).map(function (s, k) {
+      var name = names[s[0]] || '';
+      return { idx: k, code: s[0], file: s[1], body: s[2], n: s[3], loc: Boolean(s[4]), name: name,
+        _hay: (s[0] + '\n' + name).toLowerCase() };
+    });
+    state.aiByCode = {};
+    state.aiScripts.forEach(function (s) { state.aiByCode[s.code] = s; });
+  }
+
+  function aiSectionSummary() {
+    return '스크립트 ' + state.aiScripts.length;
+  }
+
+  function aiItems() {
+    if (state.ai.mode === 'ops') return state.aiOps;
+    if (state.ai.mode === 'rules') return state.aiData.rules || [];
+    return state.aiScripts;
+  }
+
+  // Scripts: part of the code or the name. Ops: a number token is the op number, other tokens part of the name / text.
+  function aiMatch(pq) {
+    var tokens = String(pq.raw || '').toLowerCase().split(/\s+/).filter(Boolean);
+    if (state.ai.mode === 'rules') return state.aiData.rules || [];
+    if (state.ai.mode === 'ops') {
+      return state.aiOps.filter(function (o) {
+        return tokens.every(function (t) { return /^\d+$/.test(t) ? o.num === parseInt(t, 10) : o._hay.indexOf(t) !== -1; });
+      });
+    }
+    return state.aiScripts.filter(function (s) {
+      return tokens.every(function (t) { return s._hay.indexOf(t) !== -1; });
+    });
+  }
+
+  function aiArgForm(op) {
+    var form = op.letters.length ? op.letters.map(function (l) { return AI_ARG_LABEL[l]; }).join(' · ') : '인자 없음';
+    return form + (op.loc ? ' · 로케이션' : '');
+  }
+
+  function aiSize(c) {
+    var op = state.aiOps[c[1]];
+    if (!op) return 1;
+    var n = 1;
+    op.letters.forEach(function (l, k) { n += l === 'S' ? c[2 + k] : l === 'D' ? 4 : l === 'B' ? 1 : 2; });
+    return n;
+  }
+
+  // One run: ops from `start` in file order up to an `end` op or an op number above 112
+  function aiRun(file, start) {
+    var map = state.aiCode[file];
+    var out = [];
+    var pos = start;
+    while (map && map.has(pos)) {
+      var c = map.get(pos);
+      out.push(c);
+      var op = state.aiOps[c[1]];
+      if (!op || op.end) break;
+      pos += aiSize(c);
+    }
+    return out;
+  }
+
+  function aiLineHtml(file, c, inView) {
+    var op = state.aiOps[c[1]];
+    if (!op) return '<span class="isc-op mono">' + c[1] + '</span>';
+    var parts = [];
+    var names = [];
+    op.letters.forEach(function (l, k) {
+      var v = c[2 + k];
+      if (l === 'S' || l === 'X') return;
+      if (l === 'L') {
+        parts.push(inView[v] || !state.aiCode[file].has(v)
+          ? esc(iscPos(v))
+          : '<button type="button" class="isc-jump" data-ai-at="' + v + '">' + esc(iscPos(v)) + '</button>');
+        return;
+      }
+      parts.push(String(v));
+      if (AI_DAT_ARGS[l]) {
+        var nm = datItemName(state.datTables.get(AI_DAT_ARGS[l]), v);
+        if (nm) names.push(datNameHtml(nm));
+      }
+    });
+    return '<button type="button" class="isc-op mono" data-ai-op="' + op.num + '">' + esc(op.name) + '</button>' +
+      (parts.length ? ' <span class="isc-args mono">' + parts.join(' ') + '</span>' : '') +
+      (names.length ? ' <span class="isc-ref">' + names.join(' · ') + '</span>' : '');
+  }
+
+  function aiLinesHtml(file, start) {
+    var run = aiRun(file, start);
+    var inView = {};
+    run.forEach(function (c) { inView[c[0]] = true; });
+    var tagged = {};
+    run.forEach(function (c) {
+      var op = state.aiOps[c[1]];
+      (op ? op.letters : []).forEach(function (l, k) { if (l === 'L' && inView[c[2 + k]]) tagged[c[2 + k]] = true; });
+    });
+    var shown = state.ai.more ? run : run.slice(0, AI_LINE_PAGE);
+    return (
+      '<div class="detail-section">' +
+        '<div class="detail-sec-title">명령</div>' +
+        (state.aiData.legend ? '<p class="isc-legend">' + esc(state.aiData.legend) + '</p>' : '') +
+        '<div class="trg-card isc-ticks ai-lines"><div class="isc-grp">' +
+          shown.map(function (c) {
+            return (
+              '<div class="isc-ln">' +
+                '<span class="isc-tick ai-tag mono">' + (tagged[c[0]] ? iscPos(c[0]) : '') + '</span>' +
+                '<span class="isc-code">' + aiLineHtml(file, c, inView) + '</span>' +
+              '</div>'
+            );
+          }).join('') +
+        '</div></div>' +
+        (shown.length < run.length ? '<button type="button" class="compact-btn isc-more" data-ai-more>더 보기</button>' : '') +
+      '</div>'
+    );
+  }
+
+  function aiTop() {
+    var st = state.ai.stack;
+    return st.length ? st[st.length - 1] : null;
+  }
+
+  function aiScreenName(e) {
+    if (!e) return '';
+    if (e.k === 'op') {
+      var op = state.aiOps[e.op];
+      return op ? op.name : '';
+    }
+    if (e.k === 'at') return iscPos(e.o);
+    var s = state.aiScripts[e.i];
+    return s ? (s.name || s.code) : '';
+  }
+
+  function aiHeadSub(e) {
+    if (e.k === 'op') {
+      var op = state.aiOps[e.op];
+      return '<div class="trg-tag mono">' + trTagWord('명령') + ' ' + esc(String(e.op)) + ' · ' + (op ? (op.letters.length ? trTagWord('인자') + ' ' : '') + trSplit(aiArgForm(op)) : '') + '</div>';
+    }
+    var s = state.aiScripts[e.i];
+    if (!s) return '';
+    var file = s.file >= 0 ? state.aiData.files[s.file] : '';
+    return '<div class="trg-tag mono">' + esc(s.code) + ' · ' + esc(file) + ' · ' +
+      (e.k === 'at' ? iscPos(e.o) : trSplit('명령 ' + s.n + (s.loc ? ' · 로케이션' : ''))) + '</div>';
+  }
+
+  function aiOpBody(op) {
+    var html = op.does.length
+      ? '<div class="detail-section"><div class="detail-sec-title">동작</div><div class="trg-card">' +
+          op.does.map(function (t) { return '<p class="trg-p">' + chkText(t) + '</p>'; }).join('') +
+        '</div></div>'
+      : '';
+    var users = (state.aiData.opUsers || [])[op.num] || [];
+    if (!users.length) return html;
+    var shown = state.ai.more ? users : users.slice(0, AI_USE_PAGE);
+    return html +
+      '<div class="detail-section">' +
+        '<div class="detail-sec-title">쓰는 스크립트 ' + users.length + '</div>' +
+        '<div class="trg-card">' +
+          shown.map(function (k) {
+            var s = state.aiScripts[k];
+            return (
+              '<button type="button" class="isc-row" data-ai-script="' + k + '">' +
+                '<span class="isc-row-name">' + esc(s.name || s.code) + '</span>' +
+                '<span class="isc-row-meta mono">' + esc(s.code) + '</span><span class="isc-row-go">›</span>' +
+              '</button>'
+            );
+          }).join('') +
+        '</div>' +
+        (shown.length < users.length ? '<button type="button" class="compact-btn isc-more" data-ai-more>더 보기</button>' : '') +
+      '</div>';
+  }
+
+  function aiBody(e) {
+    if (e.k === 'op') {
+      var op = state.aiOps[e.op];
+      return op ? aiOpBody(op) : '';
+    }
+    var s = state.aiScripts[e.i];
+    if (!s || s.file < 0) return '';
+    return aiLinesHtml(s.file, e.k === 'at' ? e.o : s.body);
+  }
+
+  function aiPanel() {
+    var top = aiTop();
+    if (!top) return '';
+    var st = state.ai.stack;
+    var prev = st.length > 1 ? aiScreenName(st[st.length - 2]) : '';
+    return (
+      '<aside class="trg-aside ai-aside" aria-label="' + esc(aiScreenName(top)) + '">' +
+        '<div class="trg-aside-head">' +
+          '<div class="trg-aside-title">' +
+            (prev ? '<button type="button" class="u-modal-back" data-ai-back>‹ ' + esc(prev) + '</button>' : '') +
+            '<h2 class="trg-detail-title">' + esc(aiScreenName(top)) + '</h2>' +
+            aiHeadSub(top) +
+          '</div>' +
+          '<button type="button" class="icon-btn" data-ai-close aria-label="닫기">' +
+            '<svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">' +
+              '<path d="M4 4l8 8M12 4l-8 8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>' +
+            '</svg>' +
+          '</button>' +
+        '</div>' +
+        '<div class="trg-aside-body">' + aiBody(top) + '</div>' +
+      '</aside>'
+    );
+  }
+
+  function aiOpenSheet(opener) {
+    var top = aiTop();
+    if (!top) return;
+    var st = state.ai.stack;
+    openModal({
+      title: aiScreenName(top),
+      subtitleHtml: aiHeadSub(top),
+      back: st.length > 1 ? aiScreenName(st[st.length - 2]) : '',
+      onBack: function () { aiStep(-1); },
+      body: '<div class="trg-detail-body">' + aiBody(top) + '</div>',
+      size: 'md',
+      tall: true,
+      opener: opener,
+      onClose: function () { state.ai.stack = []; }
+    });
+  }
+
+  function aiRefreshPanel() {
+    var refs = state.sectionPanes && state.sectionPanes.ai;
+    var split = refs ? refs.body.querySelector('.trg-split') : null;
+    if (!split) return;
+    var old = split.querySelector('.ai-aside');
+    var html = !state.ai.compact && state.ai.stack.length ? aiPanel() : '';
+    if (old) old.remove();
+    if (html) split.insertAdjacentHTML('beforeend', html);
+    split.classList.toggle('has-detail', Boolean(html));
+    var first = state.ai.stack[0];
+    var marks = split.querySelectorAll('tr[data-ai-script], tr[data-ai-opl]');
+    for (var k = 0; k < marks.length; k++) {
+      var on = first && ((first.k === 'script' && marks[k].getAttribute('data-ai-script') === String(first.i)) ||
+        (first.k === 'op' && marks[k].getAttribute('data-ai-opl') === String(first.op)));
+      marks[k].classList.toggle('selected', Boolean(on));
+    }
+    var body = split.querySelector('.ai-aside .trg-aside-body');
+    if (body) body.scrollTop = 0;
+  }
+
+  function aiShow(opener) {
+    if (trgIsCompact()) aiOpenSheet(opener);
+    else aiRefreshPanel();
+  }
+
+  function aiStep(dir, entry, opener) {
+    state.ai.more = false;
+    if (dir > 0) state.ai.stack.push(entry);
+    else if (state.ai.stack.length > 1) state.ai.stack.pop();
+    aiShow(opener);
+  }
+
+  function aiBarExtra() {
+    var modes = [
+      ['scripts', '스크립트 <span class="mono">' + state.aiScripts.length + '</span>'],
+      ['ops', '명령 <span class="mono">' + state.aiOps.length + '</span>'],
+      ['rules', '규칙']
+    ];
+    return '<div class="segmented trg-seg" role="group" aria-label="보기">' + modes.map(function (m) {
+      var on = state.ai.mode === m[0];
+      return '<button type="button" class="segmented-btn' + (on ? ' active' : '') + '" data-ai-mode="' + m[0] + '" aria-pressed="' + on + '">' + m[1] + '</button>';
+    }).join('') + '</div>';
+  }
+
+  function aiRulesHtml() {
+    var html = '';
+    var rules = state.aiData.rules || [];
+    for (var k = 0; k < rules.length; k++) {
+      if (k === 0 || rules[k - 1][0] !== rules[k][0]) {
+        if (k) html += '</div>';
+        html += '<h3 class="trg-how-title">' + esc(rules[k][0]) + '</h3><div class="trg-card">';
+      }
+      html += '<p class="trg-p">' + chkText(tr(rules[k][1]).replace(/`/g, '')) + '</p>';
+    }
+    if (rules.length) html += '</div>';
+    return '<div class="trg-layout"><div class="trg-how">' + html + '</div></div>';
+  }
+
+  function aiRender(list) {
+    var compact = trgIsCompact();
+    state.ai.compact = compact;
+    if (state.ai.mode === 'rules') return aiRulesHtml();
+    if (!list.length) return '<div class="u-modal-empty">일치 없음</div>';
+    var first = state.ai.stack[0];
+    var listHtml;
+    if (state.ai.mode === 'ops') {
+      listHtml = compact
+        ? '<div class="trg-list isc-list">' + list.map(function (o) {
+            return (
+              '<button type="button" class="trg-item isc-item" data-ai-opl="' + o.num + '">' +
+                '<span class="trg-no mono">' + o.num + '</span>' +
+                '<span class="trg-mid">' +
+                  '<span class="trg-name">' + esc(o.name) + '</span>' +
+                  (o.does[0] ? '<span class="trg-ko">' + esc(o.does[0]) + '</span>' : '') +
+                  '<span class="trg-args mono">' + trSplit(aiArgForm(o)) + '</span>' +
+                '</span>' +
+              '</button>'
+            );
+          }).join('') + '</div>'
+        : '<div class="section-table-wrap trg-table-wrap"><table class="sec-table trg-table isc-table ai-table">' +
+            '<thead><tr><th>번호</th><th>이름</th><th>인자</th><th>동작</th></tr></thead><tbody>' +
+            list.map(function (o) {
+              var sel = first && first.k === 'op' && first.op === o.num;
+              return (
+                '<tr class="trg-tr' + (sel ? ' selected' : '') + '" data-ai-opl="' + o.num + '" tabindex="0">' +
+                  '<td class="trg-no mono">' + o.num + '</td>' +
+                  '<td><span class="trg-name">' + esc(o.name) + '</span></td>' +
+                  '<td class="isc-argc mono">' + trSplit(aiArgForm(o)) + '</td>' +
+                  '<td class="trg-ko">' + esc(o.does[0] || '') + '</td>' +
+                '</tr>'
+              );
+            }).join('') +
+          '</tbody></table></div>';
+    } else {
+      listHtml = compact
+        ? '<div class="trg-list isc-list">' + list.map(function (s) {
+            return (
+              '<button type="button" class="trg-item isc-item" data-ai-script="' + s.idx + '">' +
+                '<span class="trg-no mono">' + esc(s.code) + '</span>' +
+                '<span class="trg-mid">' +
+                  '<span class="trg-name">' + esc(s.name) + '</span>' +
+                  '<span class="trg-args mono">명령 ' + s.n + (s.loc ? ' · 로케이션' : '') + '</span>' +
+                '</span>' +
+              '</button>'
+            );
+          }).join('') + '</div>'
+        : '<div class="section-table-wrap trg-table-wrap"><table class="sec-table trg-table dat-table isc-table ai-table">' +
+            '<thead><tr><th>코드</th><th>이름</th><th class="dat-num">명령</th><th>로케이션</th></tr></thead><tbody>' +
+            list.map(function (s) {
+              var sel = first && first.k === 'script' && first.i === s.idx;
+              return (
+                '<tr class="trg-tr' + (sel ? ' selected' : '') + '" data-ai-script="' + s.idx + '" tabindex="0">' +
+                  '<td class="trg-no mono">' + esc(s.code) + '</td>' +
+                  '<td><span class="trg-name">' + esc(s.name) + '</span></td>' +
+                  '<td class="dat-num mono">' + s.n + '</td>' +
+                  '<td class="trg-ko">' + (s.loc ? '로케이션' : '') + '</td>' +
+                '</tr>'
+              );
+            }).join('') +
+          '</tbody></table></div>';
+    }
+    var panel = !compact && state.ai.stack.length ? aiPanel() : '';
+    return '<div class="trg-split' + (panel ? ' has-detail' : '') + '"><div class="trg-main">' + listHtml + '</div>' + panel + '</div>';
+  }
+
+  function aiContextScript() {
+    for (var k = state.ai.stack.length - 1; k >= 0; k--) {
+      if (state.ai.stack[k].i !== undefined) return state.ai.stack[k].i;
+    }
+    return null;
+  }
+
+  // Clicks inside the detail (PC panel or phone sheet); true when handled
+  function aiDetailClick(e) {
+    var el = e.target.closest('[data-ai-at], [data-ai-op], [data-ai-more], [data-ai-script]');
+    if (!el || !state.ai.stack.length) return false;
+    if (el.hasAttribute('data-ai-more')) {
+      state.ai.more = true;
+      aiShow(el);
+      return true;
+    }
+    if (el.hasAttribute('data-ai-op')) {
+      aiStep(1, { k: 'op', op: parseInt(el.getAttribute('data-ai-op'), 10) }, el);
+      return true;
+    }
+    if (el.hasAttribute('data-ai-script')) {
+      aiStep(1, { k: 'script', i: parseInt(el.getAttribute('data-ai-script'), 10) }, el);
+      return true;
+    }
+    var i = aiContextScript();
+    if (i !== null) aiStep(1, { k: 'at', i: i, o: parseInt(el.getAttribute('data-ai-at'), 10) }, el);
+    return true;
+  }
+
+  // Clicks inside the AI Script pane; true when handled
+  function aiHandleClick(e) {
+    var modeBtn = e.target.closest('[data-ai-mode]');
+    if (modeBtn) {
+      var mode = modeBtn.getAttribute('data-ai-mode');
+      if (mode !== state.ai.mode) {
+        state.ai.mode = mode;
+        state.ai.stack = [];
+        var sec = getSection('ai');
+        if (sec) renderSection(sec);
+        if (!state.scrollLocked) window.scrollTo(0, 0);
+      }
+      return true;
+    }
+    if (e.target.closest('[data-ai-close]')) {
+      state.ai.stack = [];
+      aiRefreshPanel();
+      return true;
+    }
+    if (e.target.closest('[data-ai-back]')) {
+      aiStep(-1);
+      return true;
+    }
+    var rowLink = e.target.closest('[data-trg-row]');
+    if (rowLink) {
+      trgOpenDictRow(rowLink.getAttribute('data-trg-row'), rowLink);
+      return true;
+    }
+    if (e.target.closest('.ai-aside') && aiDetailClick(e)) return true;
+    var row = e.target.closest('[data-ai-script], [data-ai-opl]');
+    if (row) {
+      state.ai.more = false;
+      state.ai.stack = row.hasAttribute('data-ai-script')
+        ? [{ k: 'script', i: parseInt(row.getAttribute('data-ai-script'), 10) }]
+        : [{ k: 'op', op: parseInt(row.getAttribute('data-ai-opl'), 10) }];
+      aiShow(row);
+      return true;
+    }
+    return false;
+  }
+
+  /* Iscript section: the iscript.bin scripts (iscript/ tables) with the text of iscript_text.txt.
+     Toggle 스크립트 | 명령 | 규칙. A script opens its animations, an animation its tick lines, an op its text and
+     the scripts using it; the detail place keeps a stack ('‹ <previous>' steps back one screen). */
+  var ISC_USE_PAGE = 60;
+  var ISC_ARG_LABEL = { B: '1B', W: '2B', L: '자리', N: '개수 + 2B × 개수' };
+  var ISC_VIEW_ENDS = { goto: 1, end: 1, 'return': 1, ignorerest: 1 };
+
+  function preprocessIscript(d) {
+    var isc = d || {};
+    state.iscData = isc;
+    state.iscOps = (isc.ops || []).map(function (o, k) {
+      var does = (isc.does || {})[o[0]] || [];
+      return { code: k, name: o[0], letters: o[1] ? o[1].split(' ') : [], group: o[2], does: does,
+        _hay: (o[0] + '\n' + does.join('\n')).toLowerCase() };
+    });
+    state.iscBands = {};
+    (isc.bands || []).forEach(function (b) { state.iscBands[b[0]] = { end: b[1], text: b[2] }; });
+    state.iscCode = new Map();
+    (isc.code || []).forEach(function (c) { state.iscCode.set(c[0], c); });
+    // Script -> the images.dat items using it (DAT images.iscript); its name is the lowest such item's name
+    var img = state.datTables.get('images');
+    var col = img ? img._col.iscript : null;
+    var users = new Map();
+    if (col) {
+      for (var i = col.first; i <= col.last; i++) {
+        var v = col.values[i - col.first];
+        if (!users.has(v)) users.set(v, []);
+        users.get(v).push(i);
+      }
+    }
+    state.iscScripts = (isc.scripts || []).map(function (s) {
+      var imgs = users.get(s[0]) || [];
+      var name = imgs.length ? datItemName(img, imgs[0]) : '';
+      return { id: s[0], slots: s[1], images: imgs, name: name, anims: s[1].filter(Boolean).length, _hay: name.toLowerCase() };
+    });
+    state.iscById = new Map();
+    state.iscScripts.forEach(function (s) { state.iscById.set(s.id, s); });
+    state.iscUse = null;
+  }
+
+  function iscSectionSummary() {
+    return '스크립트 ' + state.iscScripts.length;
+  }
+
+  function iscHex2(n) {
+    var h = n.toString(16).toUpperCase();
+    return h.length < 2 ? '0' + h : h;
+  }
+
+  function iscPos(n) {
+    var h = n.toString(16).toUpperCase();
+    return '+0x' + ('0000' + h).slice(-Math.max(4, h.length));
+  }
+
+  function iscAnimName(a) {
+    return (state.iscData.anims || [])[a] || String(a);
+  }
+
+  function iscArgForm(op) {
+    return op.letters.length ? op.letters.map(function (l) { return ISC_ARG_LABEL[l]; }).join(' · ') : '인자 없음';
+  }
+
+  function iscItems() {
+    if (state.isc.mode === 'ops') return state.iscOps;
+    if (state.isc.mode === 'rules') return state.iscData.rules || [];
+    return state.iscScripts;
+  }
+
+  // Scripts: a number token is the script number, other tokens part of the name. Ops: 0x25 is the op number,
+  // a short hex token (25) the number or part of the name / text, other tokens part of the name / text.
+  // 규칙 is shown whole.
+  function iscMatch(pq) {
+    var tokens = String(pq.raw || '').toLowerCase().split(/\s+/).filter(Boolean);
+    if (state.isc.mode === 'rules') return state.iscData.rules || [];
+    if (state.isc.mode === 'ops') {
+      return state.iscOps.filter(function (o) {
+        return tokens.every(function (t) {
+          if (/^0x[0-9a-f]+$/.test(t)) return o.code === parseInt(t, 16);
+          if (/^[0-9a-f]{1,2}$/.test(t) && o.code === parseInt(t, 16)) return true;
+          return o._hay.indexOf(t) !== -1;
+        });
+      });
+    }
+    return state.iscScripts.filter(function (s) {
+      return tokens.every(function (t) { return /^\d+$/.test(t) ? s.id === parseInt(t, 10) : s._hay.indexOf(t) !== -1; });
+    });
+  }
+
+  function iscSlotAt(s) {
+    if (!s._at) {
+      s._at = new Map();
+      s.slots.forEach(function (p, a) {
+        if (!p) return;
+        if (!s._at.has(p)) s._at.set(p, []);
+        s._at.get(p).push(a);
+      });
+    }
+    return s._at;
+  }
+
+  function iscSize(c) {
+    var op = state.iscOps[c[1]];
+    if (!op) return 1;
+    var n = 1;
+    var k = 2;
+    op.letters.forEach(function (l) {
+      if (l === 'N') {
+        n += 1 + 2 * c[k];
+        k += 1 + c[k];
+      } else {
+        n += l === 'B' ? 1 : 2;
+        k += 1;
+      }
+    });
+    return n;
+  }
+
+  // One view: ops from `start` in file order. After goto / end / return / ignorerest the count stops; if the next
+  // position starts another animation of the script, that one follows once (ticks from 0) up to its first ending op.
+  // Running into another animation's start without an ending op adds its title and the ticks go on.
+  function iscView(s, start) {
+    var at = iscSlotAt(s);
+    var out = [];
+    var pos = start;
+    var seg = 0;
+    var lo = 0;
+    var hi = 0;
+    var main = 0;
+    while (state.iscCode.has(pos)) {
+      if (pos !== start && at.has(pos)) out.push({ title: at.get(pos)[0] });
+      var c = state.iscCode.get(pos);
+      out.push({ c: c, seg: seg, lo: lo, hi: hi });
+      if (seg === 0) main++;
+      var op = state.iscOps[c[1]];
+      var name = op ? op.name : '';
+      if (name === 'wait') {
+        var n = c[2] || 256;
+        lo += n;
+        hi += n;
+      } else if (name === 'waitrand') {
+        lo += c[2];
+        hi += c[3];
+      }
+      var nxt = pos + iscSize(c);
+      if (ISC_VIEW_ENDS[name]) {
+        if (seg === 0 && at.has(nxt) && nxt !== start) {
+          seg = 1;
+          lo = 0;
+          hi = 0;
+          pos = nxt;
+          continue;
+        }
+        break;
+      }
+      pos = nxt;
+    }
+    return { lines: out, main: main };
+  }
+
+  // Values of one op line by argument letter: [{ letter, value | list }]
+  function iscArgs(c) {
+    var op = state.iscOps[c[1]];
+    var out = [];
+    var k = 2;
+    (op ? op.letters : []).forEach(function (l) {
+      if (l === 'N') {
+        out.push({ l: l, list: c.slice(k + 1, k + 1 + c[k]) });
+        k += 1 + c[k];
+      } else {
+        out.push({ l: l, v: c[k] });
+        k += 1;
+      }
+    });
+    return out;
+  }
+
+  // Op -> [[script, animation]] whose own run (first segment, flow-ins included) holds it
+  function iscUses() {
+    if (state.iscUse) return state.iscUse;
+    var use = new Map();
+    state.iscScripts.forEach(function (s) {
+      s.slots.forEach(function (p, a) {
+        if (!p) return;
+        var seen = {};
+        iscView(s, p).lines.forEach(function (x) {
+          if (!x.c || x.seg !== 0 || seen[x.c[1]]) return;
+          seen[x.c[1]] = true;
+          if (!use.has(x.c[1])) use.set(x.c[1], []);
+          use.get(x.c[1]).push([s.id, a]);
+        });
+      });
+    });
+    state.iscUse = use;
+    return use;
+  }
+
+  // A jump position: the animation it starts (lowest number) or +0x…; outside the view it opens there
+  function iscJumpHtml(s, t, inView) {
+    var at = iscSlotAt(s);
+    var label = at.has(t) ? iscAnimName(at.get(t)[0]) : iscPos(t);
+    if (inView[t] || !state.iscCode.has(t)) return esc(label);
+    return at.has(t)
+      ? '<button type="button" class="isc-jump" data-isc-anim="' + at.get(t)[0] + '">' + esc(label) + '</button>'
+      : '<button type="button" class="isc-jump" data-isc-at="' + t + '">' + esc(label) + '</button>';
+  }
+
+  function iscLineHtml(s, c, inView) {
+    var op = state.iscOps[c[1]];
+    if (!op) return '<span class="isc-op mono">0x' + iscHex2(c[1]) + '</span>';
+    var args = iscArgs(c);
+    var parts = [];
+    args.forEach(function (a) {
+      if (a.l === 'N') parts.push(String(a.list.length), a.list.join(' '));
+      else if (a.l === 'L') parts.push(iscJumpHtml(s, a.v, inView));
+      else parts.push(op.name === 'playfram' ? '0x' + iscHex2(a.v) : String(a.v));
+    });
+    var names = [];
+    ((state.iscData.refs || {})[op.name] || []).forEach(function (r) {
+      var t = state.datTables.get(r[1]);
+      var vals = r[0] === '*' ? (args[0] && args[0].list) || [] : [args[r[0]] ? args[r[0]].v : -1];
+      vals.forEach(function (v) {
+        var nm = datItemName(t, v);
+        if (nm) names.push(datNameHtml(nm));
+      });
+    });
+    return '<button type="button" class="isc-op mono" data-isc-op="' + op.code + '">' + esc(op.name) + '</button>' +
+      (parts.length ? ' <span class="isc-args mono">' + parts.filter(Boolean).join(' ') + '</span>' : '') +
+      (names.length ? ' <span class="isc-ref">' + names.join(' · ') + '</span>' : '');
+  }
+
+  // Frame of a tick in a view the order asked for: that frame runs the script twice, so tick n (1 or more) is n - 1
+  function iscFrame(t) {
+    return t > 0 ? t - 1 : 0;
+  }
+
+  // frames: an animation view of a frame line animation; its first run shows 프레임 next to 틱
+  function iscViewHtml(s, start, frames) {
+    var v = iscView(s, start);
+    var at = iscSlotAt(s);
+    var inView = {};
+    v.lines.forEach(function (x) { if (x.c) inView[x.c[0]] = true; });
+    var tagged = {};
+    v.lines.forEach(function (x) {
+      if (!x.c) return;
+      iscArgs(x.c).forEach(function (a) { if (a.l === 'L' && !at.has(a.v) && inView[a.v]) tagged[a.v] = true; });
+    });
+    var html = '';
+    var open = false;
+    var prevKey = null;
+    var band = null;
+    v.lines.forEach(function (x) {
+      if (x.title !== undefined) {
+        if (open) html += '</div>';
+        open = false;
+        prevKey = null;
+        html += '<div class="isc-title">' + esc(iscAnimName(x.title)) + '</div>';
+        return;
+      }
+      var key = x.seg + ':' + x.lo + ':' + x.hi;
+      var first = key !== prevKey;
+      if (first) {
+        if (open) html += '</div>';
+        html += '<div class="isc-grp">';
+        open = true;
+        prevKey = key;
+      }
+      var op = state.iscOps[x.c[1]];
+      var name = op ? op.name : '';
+      var chips = [];
+      // band: from its start op line through its end op line (or the end of the view)
+      if (state.iscBands[name]) {
+        band = state.iscBands[name];
+        chips.push(band.text);
+      }
+      var banded = Boolean(band);
+      if (band && name === band.end) band = null;
+      if ((state.iscData.marks || {})[name]) chips.push(state.iscData.marks[name]);
+      html +=
+        '<div class="isc-ln' + (banded ? ' isc-band' : '') + '">' +
+          '<span class="isc-tick mono">' + (first ? (x.lo === x.hi ? String(x.lo) : x.lo + '~' + x.hi) : '') + '</span>' +
+          (frames
+            ? '<span class="isc-frame mono">' + (first && x.seg === 0
+                ? (x.lo === x.hi ? String(iscFrame(x.lo)) : iscFrame(x.lo) + '~' + iscFrame(x.hi)) : '') + '</span>'
+            : '') +
+          '<span class="isc-code">' +
+            (tagged[x.c[0]] ? '<span class="isc-off mono">' + iscPos(x.c[0]) + '</span>' : '') +
+            iscLineHtml(s, x.c, inView) +
+          '</span>' +
+          chips.map(function (t) { return '<span class="trg-mark trg-mark-note">' + esc(t) + '</span>'; }).join('') +
+        '</div>';
+    });
+    if (open) html += '</div>';
+    return (
+      '<div class="detail-section">' +
+        '<div class="detail-sec-title">명령</div>' +
+        (state.iscData.legend ? '<p class="isc-legend">' + esc(state.iscData.legend) + '</p>' : '') +
+        '<div class="trg-card isc-ticks">' +
+          (frames ? '<div class="isc-head"><span class="isc-tick">틱</span><span class="isc-frame">프레임</span></div>' : '') +
+          html +
+        '</div>' +
+        '<p class="isc-note">틱 = 이 동작이 시작된 뒤 스크립트가 불린 횟수</p>' +
+        (frames ? '<p class="isc-note">' + esc(state.iscData.frame.text) + '</p>' : '') +
+      '</div>'
+    );
+  }
+
+  function iscTop() {
+    var st = state.isc.stack;
+    return st.length ? st[st.length - 1] : null;
+  }
+
+  function iscScriptName(id) {
+    var s = state.iscById.get(id);
+    return s ? (s.name || String(s.id)) : String(id);
+  }
+
+  function iscScreenName(e) {
+    if (!e) return '';
+    if (e.k === 'script') return iscScriptName(e.s);
+    if (e.k === 'anim') return iscAnimName(e.a);
+    if (e.k === 'at') return iscPos(e.o);
+    var op = state.iscOps[e.op];
+    return op ? op.name : '';
+  }
+
+  function iscHeadSub(e) {
+    if (e.k === 'script') return '<div class="trg-tag mono">iscript ' + e.s + '</div>';
+    if (e.k === 'anim') return '<div class="trg-tag mono">iscript ' + e.s + ' · 동작 ' + e.a + '</div>';
+    if (e.k === 'at') return '<div class="trg-tag mono">iscript ' + e.s + ' · ' + iscPos(e.o) + '</div>';
+    var op = state.iscOps[e.op];
+    var form = !op ? '' : op.letters.length ? trTagWord('인자') + ' ' + trSplit(iscArgForm(op)) : trSplit(iscArgForm(op));
+    return '<div class="trg-tag mono">' + trTagWord('명령') + ' 0x' + iscHex2(e.op) + ' · ' + form + '</div>';
+  }
+
+  function iscScriptBody(s) {
+    var rows = '';
+    s.slots.forEach(function (p, a) {
+      if (!p) return;
+      rows +=
+        '<button type="button" class="isc-row" data-isc-anim="' + a + '">' +
+          '<span class="isc-row-name">' + esc(iscAnimName(a)) + '</span>' +
+          '<span class="isc-row-meta mono">' + iscView(s, p).main + '줄</span><span class="isc-row-go">›</span>' +
+        '</button>';
+    });
+    var html = rows
+      ? '<div class="detail-section"><div class="detail-sec-title">동작</div><div class="trg-card">' + rows + '</div></div>'
+      : '';
+    var img = state.datTables.get('images');
+    if (s.images.length) {
+      html +=
+        '<div class="detail-section">' +
+          '<div class="detail-sec-title">쓰는 곳</div>' +
+          '<div class="trg-card"><table class="trg-arg-table dat-dtable isc-imgs"><tbody>' +
+            s.images.map(function (i) {
+              return (
+                '<tr><td class="trg-arg-name">images</td><td class="dat-val">' +
+                  '<button type="button" class="trg-val-link dat-link" data-isc-img="' + i + '">' +
+                    '<span class="dat-ln mono">' + i + '</span> ' + datNameHtml(datItemName(img, i)) + ' ›' +
+                  '</button>' +
+                '</td></tr>'
+              );
+            }).join('') +
+          '</tbody></table></div>' +
+        '</div>';
+    }
+    return html;
+  }
+
+  function iscOpBody(op) {
+    var html = op.does.length
+      ? '<div class="detail-section"><div class="detail-sec-title">동작</div><div class="trg-card">' +
+          op.does.map(function (t) { return '<p class="trg-p">' + chkText(t) + '</p>'; }).join('') +
+        '</div></div>'
+      : '';
+    var uses = iscUses().get(op.code) || [];
+    if (!uses.length) return html;
+    var shown = state.isc.more ? uses : uses.slice(0, ISC_USE_PAGE);
+    return html +
+      '<div class="detail-section">' +
+        '<div class="detail-sec-title">쓰는 스크립트 ' + uses.length + '</div>' +
+        '<div class="trg-card">' +
+          shown.map(function (u) {
+            return (
+              '<button type="button" class="isc-row" data-isc-pair="' + u[0] + ':' + u[1] + '">' +
+                '<span class="isc-row-name">' + esc(iscScriptName(u[0])) + '</span>' +
+                '<span class="isc-row-meta mono">' + u[0] + ' · ' + esc(iscAnimName(u[1])) + '</span><span class="isc-row-go">›</span>' +
+              '</button>'
+            );
+          }).join('') +
+        '</div>' +
+        (shown.length < uses.length ? '<button type="button" class="compact-btn isc-more" data-isc-more>더 보기</button>' : '') +
+      '</div>';
+  }
+
+  function iscBody(e) {
+    if (e.k === 'script') {
+      var s0 = state.iscById.get(e.s);
+      return s0 ? iscScriptBody(s0) : '';
+    }
+    if (e.k === 'anim' || e.k === 'at') {
+      var s1 = state.iscById.get(e.s);
+      var start = e.k === 'anim' ? (s1 ? s1.slots[e.a] : 0) : e.o;
+      var frames = e.k === 'anim' && ((state.iscData.frame || {}).anims || []).indexOf(e.a) !== -1;
+      return s1 && start ? iscViewHtml(s1, start, frames) : '';
+    }
+    var op = state.iscOps[e.op];
+    return op ? iscOpBody(op) : '';
+  }
+
+  function iscPanel() {
+    var top = iscTop();
+    if (!top) return '';
+    var st = state.isc.stack;
+    var prev = st.length > 1 ? iscScreenName(st[st.length - 2]) : '';
+    return (
+      '<aside class="trg-aside isc-aside" aria-label="' + esc(iscScreenName(top)) + '">' +
+        '<div class="trg-aside-head">' +
+          '<div class="trg-aside-title">' +
+            (prev ? '<button type="button" class="u-modal-back" data-isc-back>‹ ' + esc(prev) + '</button>' : '') +
+            '<h2 class="trg-detail-title">' + esc(iscScreenName(top)) + '</h2>' +
+            iscHeadSub(top) +
+          '</div>' +
+          '<button type="button" class="icon-btn" data-isc-close aria-label="닫기">' +
+            '<svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">' +
+              '<path d="M4 4l8 8M12 4l-8 8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>' +
+            '</svg>' +
+          '</button>' +
+        '</div>' +
+        '<div class="trg-aside-body">' + iscBody(top) + '</div>' +
+      '</aside>'
+    );
+  }
+
+  function iscOpenSheet(opener) {
+    var top = iscTop();
+    if (!top) return;
+    var st = state.isc.stack;
+    openModal({
+      title: iscScreenName(top),
+      subtitleHtml: iscHeadSub(top),
+      back: st.length > 1 ? iscScreenName(st[st.length - 2]) : '',
+      onBack: function () { iscStep(-1); },
+      body: '<div class="trg-detail-body">' + iscBody(top) + '</div>',
+      size: 'md',
+      tall: true,
+      opener: opener,
+      onClose: function () { state.isc.stack = []; }
+    });
+  }
+
+  function iscRefreshPanel() {
+    var refs = state.sectionPanes && state.sectionPanes.iscript;
+    var split = refs ? refs.body.querySelector('.trg-split') : null;
+    if (!split) return;
+    var old = split.querySelector('.isc-aside');
+    var html = !state.isc.compact && state.isc.stack.length ? iscPanel() : '';
+    if (old) old.remove();
+    if (html) split.insertAdjacentHTML('beforeend', html);
+    split.classList.toggle('has-detail', Boolean(html));
+    var first = state.isc.stack[0];
+    var marks = split.querySelectorAll('tr[data-isc-script], tr[data-isc-opl]');
+    for (var k = 0; k < marks.length; k++) {
+      var on = first && ((first.k === 'script' && marks[k].getAttribute('data-isc-script') === String(first.s)) ||
+        (first.k === 'op' && marks[k].getAttribute('data-isc-opl') === String(first.op)));
+      marks[k].classList.toggle('selected', Boolean(on));
+    }
+    var aside = split.querySelector('.isc-aside .trg-aside-body');
+    if (aside) aside.scrollTop = 0;
+  }
+
+  function iscShow(opener) {
+    if (trgIsCompact()) iscOpenSheet(opener);
+    else iscRefreshPanel();
+  }
+
+  // +1 with an entry: one screen deeper; -1: one screen back
+  function iscStep(dir, entry, opener) {
+    state.isc.more = false;
+    if (dir > 0) state.isc.stack.push(entry);
+    else if (state.isc.stack.length > 1) state.isc.stack.pop();
+    iscShow(opener);
+  }
+
+  function iscBarExtra() {
+    var modes = [
+      ['scripts', '스크립트 <span class="mono">' + state.iscScripts.length + '</span>'],
+      ['ops', '명령 <span class="mono">' + state.iscOps.length + '</span>'],
+      ['rules', '규칙']
+    ];
+    return '<div class="segmented trg-seg" role="group" aria-label="보기">' + modes.map(function (m) {
+      var on = state.isc.mode === m[0];
+      return '<button type="button" class="segmented-btn' + (on ? ' active' : '') + '" data-isc-mode="' + m[0] + '" aria-pressed="' + on + '">' + m[1] + '</button>';
+    }).join('') + '</div>';
+  }
+
+  function iscRulesHtml() {
+    var html = '';
+    var rules = state.iscData.rules || [];
+    for (var k = 0; k < rules.length; k++) {
+      if (k === 0 || rules[k - 1][0] !== rules[k][0]) {
+        if (k) html += '</div>';
+        html += '<h3 class="trg-how-title">' + esc(rules[k][0]) + '</h3><div class="trg-card">';
+      }
+      html += '<p class="trg-p">' + chkText(rules[k][1]) + '</p>';
+    }
+    if (rules.length) html += '</div>';
+    return '<div class="trg-layout"><div class="trg-how">' + html + '</div></div>';
+  }
+
+  function iscRender(list) {
+    var compact = trgIsCompact();
+    state.isc.compact = compact;
+    if (state.isc.mode === 'rules') return iscRulesHtml();
+    if (!list.length) return '<div class="u-modal-empty">일치 없음</div>';
+    var first = state.isc.stack[0];
+    var listHtml;
+    if (state.isc.mode === 'ops') {
+      // One block per op group (groups in the order they first appear, ops by number inside)
+      var groups = [];
+      var byTitle = {};
+      list.forEach(function (o) {
+        if (!byTitle[o.group]) {
+          byTitle[o.group] = { title: o.group, items: [] };
+          groups.push(byTitle[o.group]);
+        }
+        byTitle[o.group].items.push(o);
+      });
+      listHtml = compact
+        ? groups.map(function (g) {
+            return '<div class="chk-group-title">' + esc(g.title) + '</div><div class="trg-list isc-list">' + g.items.map(function (o) {
+              return (
+                '<button type="button" class="trg-item isc-item" data-isc-opl="' + o.code + '">' +
+                  '<span class="trg-no mono">0x' + iscHex2(o.code) + '</span>' +
+                  '<span class="trg-mid">' +
+                    '<span class="trg-name">' + esc(o.name) + '</span>' +
+                    (o.does[0] ? '<span class="trg-ko">' + esc(o.does[0]) + '</span>' : '') +
+                    '<span class="trg-args mono">' + trSplit(iscArgForm(o)) + '</span>' +
+                  '</span>' +
+                '</button>'
+              );
+            }).join('') + '</div>';
+          }).join('')
+        : '<div class="section-table-wrap trg-table-wrap"><table class="sec-table trg-table chk-table isc-table">' +
+            '<thead><tr><th>번호</th><th>이름</th><th>인자</th><th>동작</th></tr></thead><tbody>' +
+            groups.map(function (g) {
+              return '<tr class="chk-group-row"><td colspan="4">' + esc(g.title) + '</td></tr>' + g.items.map(function (o) {
+                var sel = first && first.k === 'op' && first.op === o.code;
+                return (
+                  '<tr class="trg-tr' + (sel ? ' selected' : '') + '" data-isc-opl="' + o.code + '" tabindex="0">' +
+                    '<td class="trg-no mono">0x' + iscHex2(o.code) + '</td>' +
+                    '<td><span class="trg-name">' + esc(o.name) + '</span></td>' +
+                    '<td class="isc-argc mono">' + trSplit(iscArgForm(o)) + '</td>' +
+                    '<td class="trg-ko">' + esc(o.does[0] || '') + '</td>' +
+                  '</tr>'
+                );
+              }).join('');
+            }).join('') +
+          '</tbody></table></div>';
+    } else {
+      listHtml = compact
+        ? '<div class="trg-list isc-list">' + list.map(function (s) {
+            return (
+              '<button type="button" class="trg-item isc-item" data-isc-script="' + s.id + '">' +
+                '<span class="trg-no mono">' + s.id + '</span>' +
+                '<span class="trg-mid">' +
+                  '<span class="trg-name">' + esc(s.name) + '</span>' +
+                  '<span class="trg-args mono">동작 ' + s.anims + ' · 이미지 ' + s.images.length + '</span>' +
+                '</span>' +
+              '</button>'
+            );
+          }).join('') + '</div>'
+        : '<div class="section-table-wrap trg-table-wrap"><table class="sec-table trg-table dat-table isc-table">' +
+            '<thead><tr><th>번호</th><th>이름</th><th class="dat-num">동작</th><th class="dat-num">이미지</th></tr></thead><tbody>' +
+            list.map(function (s) {
+              var sel = first && first.k === 'script' && first.s === s.id;
+              return (
+                '<tr class="trg-tr' + (sel ? ' selected' : '') + '" data-isc-script="' + s.id + '" tabindex="0">' +
+                  '<td class="trg-no mono">' + s.id + '</td>' +
+                  '<td><span class="trg-name">' + esc(s.name) + '</span></td>' +
+                  '<td class="dat-num mono">' + s.anims + '</td>' +
+                  '<td class="dat-num mono">' + s.images.length + '</td>' +
+                '</tr>'
+              );
+            }).join('') +
+          '</tbody></table></div>';
+    }
+    var panel = !compact && state.isc.stack.length ? iscPanel() : '';
+    return '<div class="trg-split' + (panel ? ' has-detail' : '') + '"><div class="trg-main">' + listHtml + '</div>' + panel + '</div>';
+  }
+
+  function iscContextScript() {
+    for (var k = state.isc.stack.length - 1; k >= 0; k--) {
+      if (state.isc.stack[k].s !== undefined) return state.isc.stack[k].s;
+    }
+    return null;
+  }
+
+  // Clicks inside the detail (PC panel or phone sheet); true when handled
+  function iscDetailClick(e) {
+    var el = e.target.closest('[data-isc-anim], [data-isc-at], [data-isc-op], [data-isc-pair], [data-isc-more], [data-isc-img]');
+    if (!el) return false;
+    if (el.hasAttribute('data-isc-more')) {
+      state.isc.more = true;
+      iscShow(el);
+      return true;
+    }
+    if (el.hasAttribute('data-isc-img')) {
+      xsecGo({ sec: 'dat', dat: [{ t: 'images', i: parseInt(el.getAttribute('data-isc-img'), 10) }] }, el);
+      return true;
+    }
+    if (el.hasAttribute('data-isc-op')) {
+      iscStep(1, { k: 'op', op: parseInt(el.getAttribute('data-isc-op'), 10) }, el);
+      return true;
+    }
+    if (el.hasAttribute('data-isc-pair')) {
+      var pr = el.getAttribute('data-isc-pair').split(':');
+      iscStep(1, { k: 'anim', s: parseInt(pr[0], 10), a: parseInt(pr[1], 10) }, el);
+      return true;
+    }
+    var s = iscContextScript();
+    if (s === null) return true;
+    if (el.hasAttribute('data-isc-anim')) iscStep(1, { k: 'anim', s: s, a: parseInt(el.getAttribute('data-isc-anim'), 10) }, el);
+    else iscStep(1, { k: 'at', s: s, o: parseInt(el.getAttribute('data-isc-at'), 10) }, el);
+    return true;
+  }
+
+  // Clicks inside the Iscript pane; true when handled
+  function iscHandleClick(e) {
+    var modeBtn = e.target.closest('[data-isc-mode]');
+    if (modeBtn) {
+      var mode = modeBtn.getAttribute('data-isc-mode');
+      if (mode !== state.isc.mode) {
+        state.isc.mode = mode;
+        state.isc.stack = [];
+        var sec = getSection('iscript');
+        if (sec) renderSection(sec);
+        if (!state.scrollLocked) window.scrollTo(0, 0);
+      }
+      return true;
+    }
+    if (e.target.closest('[data-isc-close]')) {
+      state.isc.stack = [];
+      iscRefreshPanel();
+      return true;
+    }
+    if (e.target.closest('[data-isc-back]')) {
+      iscStep(-1);
+      return true;
+    }
+    var rowLink = e.target.closest('[data-trg-row]');
+    if (rowLink) {
+      trgOpenDictRow(rowLink.getAttribute('data-trg-row'), rowLink);
+      return true;
+    }
+    if (iscDetailClick(e)) return true;
+    var row = e.target.closest('[data-isc-script], [data-isc-opl]');
+    if (row) {
+      state.isc.more = false;
+      state.isc.stack = row.hasAttribute('data-isc-script')
+        ? [{ k: 'script', s: parseInt(row.getAttribute('data-isc-script'), 10) }]
+        : [{ k: 'op', op: parseInt(row.getAttribute('data-isc-opl'), 10) }];
+      iscShow(row);
+      return true;
+    }
+    return false;
+  }
+
+  // Sets without a unit read "role + set number" (e.g. 취소 229, ... · 공용 247): the number is secondary
+  function fmtSetName(name, ownerType) {
+    var m = (ownerType === 'card' || ownerType === 'shared') ? /^(.*\S) (\d{3})$/.exec(name || '') : null;
+    if (!m) return esc(name);
+    return esc(m[1]) + ' <span class="mono muted bs-set-no">' + esc(m[2]) + '</span>';
+  }
+
+  // "a · b" for a value pair where 0 is blank; a lone second value keeps its place as "· b"
+  function fmtPair(a, b) {
+    if (a && b) return a + ' · ' + b;
+    if (a) return String(a);
+    if (b) return '· ' + b;
+    return '';
+  }
+
+  /* Button modal (0x515BE8 row detail): set / function lists -> one set's buttons -> one function's buttons.
+     Screens stack inside the one common modal: '‹ …' steps back one screen, × closes the modal. */
+  function bmFnButton(addr) {
+    if (addr === null || addr === undefined) return '';
+    var hex = fmtHex(addr);
+    return '<button type="button" class="copy-inline" data-bm-fn="' + esc(hex) + '">' + esc(hex) + '</button>';
+  }
+
+  function bmScreenName(scr) {
+    if (scr.kind === 'set') {
+      var bs = state.buttonSetById.get(scr.id);
+      return bs ? (bs.ownerShort || bs.id) : '';
+    }
+    if (scr.kind === 'fn') {
+      var fn = state.fnByAddr.get(scr.addr);
+      return fn ? fnLeadNames(fn) : '';
+    }
+    return state.btnModal && state.btnModal.tab === 'fns' ? '함수' : '묶음';
+  }
+
+  function bmSetRows(list) {
+    var html = '';
+    for (var i = 0; i < list.length; i++) {
+      var bs = list[i];
+      html +=
+        '<button type="button" class="bl-row" data-bm-set="' + esc(bs.id) + '">' +
+          '<span class="bl-main" data-tr-sec="buttons">' + fmtSetName(bs.ownerShort || bs.owners[0] || '-', bs.ownerType) + '</span>' +
+          '<span class="bl-side mono">' + bs.count + '</span>' +
+          '<span class="bl-sub"><span class="mono bl-addr">' + esc(bs._hexStart) + '</span> · ' + esc(bs.icons || '-') + '</span>' +
+        '</button>';
+    }
+    return html ? '<div class="bl-list">' + html + '</div>' : '<div class="u-modal-empty">일치 없음</div>';
+  }
+
+  function bmFnRows(list) {
+    var html = '';
+    for (var i = 0; i < list.length; i++) {
+      var fn = list[i];
+      html +=
+        '<button type="button" class="bl-row" data-bm-fn="' + esc(fn.hex) + '">' +
+          '<span class="bl-main">' + esc(fnLeadNames(fn)) + '</span>' +
+          '<span class="bl-side">' + esc(FN_USE_LABEL[fn.use]) + '</span>' +
+          '<span class="bl-sub"><span class="mono bl-addr">' + esc(fn.hex) + '</span> · 버튼 ' + fn.count + '</span>' +
+        '</button>';
+    }
+    return html ? '<div class="bl-list">' + html + '</div>' : '<div class="u-modal-empty">일치 없음</div>';
+  }
+
+  function bmListItems() {
+    var m = state.btnModal;
+    var pq = parseSearchQuery(m.query);
+    if (m.tab === 'fns') {
+      var fl = pq.type === 'empty' ? state.fnList : matchFunctionsQuery(pq);
+      if (m.fnUse !== 'all') fl = fl.filter(function (fn) { return fn.use === m.fnUse; });
+      return fl;
+    }
+    return pq.type === 'empty' ? state.buttonSets : matchButtonSetsQuery(pq);
+  }
+
+  function bmRenderList(tb, bd) {
+    var m = state.btnModal;
+    var items = bmListItems();
+    bd.innerHTML = m.tab === 'fns' ? bmFnRows(items) : bmSetRows(items);
+    var cnt = tb.querySelector('.u-modal-count');
+    var filtered = m.query.trim() !== '' || (m.tab === 'fns' && m.fnUse !== 'all');
+    if (cnt) cnt.textContent = filtered ? items.length.toLocaleString() + '건' : '';
+  }
+
+  function bmListToolbar() {
+    var m = state.btnModal;
+    var tabs = [['sets', '묶음', state.buttonSets.length], ['fns', '함수', state.fnList.length]];
+    var seg = '';
+    for (var i = 0; i < tabs.length; i++) {
+      var on = m.tab === tabs[i][0];
+      seg +=
+        '<button type="button" class="segmented-btn' + (on ? ' active' : '') + '" data-bm-tab="' + tabs[i][0] + '" aria-pressed="' + on + '">' +
+          tabs[i][1] + ' <span class="mono">' + tabs[i][2] + '</span>' +
+        '</button>';
+    }
+    var useSeg = '';
+    if (m.tab === 'fns') {
+      var counts = { cond: 0, act: 0 };
+      for (var f = 0; f < state.fnList.length; f++) counts[state.fnList[f].use]++;
+      var uses = ['cond', 'act'];
+      for (var u = 0; u < uses.length; u++) {
+        var uon = m.fnUse === uses[u];
+        useSeg +=
+          '<button type="button" class="segmented-btn' + (uon ? ' active' : '') + '" data-bm-use="' + uses[u] + '" aria-pressed="' + uon + '">' +
+            FN_USE_LABEL[uses[u]] + ' ' + counts[uses[u]] +
+          '</button>';
+      }
+      useSeg = '<div class="segmented fn-use-seg" role="group" aria-label="쓰임">' + useSeg + '</div>';
+    }
+    return (
+      '<div class="segmented bm-tabs" role="group" aria-label="목록">' + seg + '</div>' +
+      '<input type="search" class="u-modal-search" id="u-bm-search" placeholder="필터" aria-label="필터"' +
+        ' autocomplete="off" spellcheck="false" value="' + esc(m.query) + '">' +
+      useSeg +
+      '<span class="u-modal-count"></span>'
+    );
+  }
+
+  // One set: PC table (위치 · 버튼 · 조건 함수 · 액션 함수 · 인자 · 문자열), two-line cards on narrow screens
+  function bmSetBody(bs, hiIdx) {
+    var trs = '';
+    var cards = '';
+    for (var i = 0; i < bs.buttons.length; i++) {
+      var b = bs.buttons[i];
+      var args = fmtPair(b.condVar, b.actVar);
+      var strs = fmtPair(b.enaStr, b.reqStr);
+      var hi = i === hiIdx;
+      trs +=
+        '<tr' + (hi ? ' class="u-row-active" data-bm-hi="1"' : '') + '>' +
+          '<td class="mono">' + b.pos + '</td>' +
+          '<td>' + esc(b.name) + '</td>' +
+          '<td>' + bmFnButton(b.cond) + '</td>' +
+          '<td>' + bmFnButton(b.act) + '</td>' +
+          '<td class="mono">' + esc(args) + '</td>' +
+          '<td class="mono">' + esc(strs) + '</td>' +
+        '</tr>';
+      cards +=
+        '<div class="bt-card' + (hi ? ' u-row-active" data-bm-hi="1' : '') + '">' +
+          '<div class="bt-card-head"><span class="mono muted">' + b.pos + '</span> <span class="bt-card-name">' + esc(b.name) + '</span></div>' +
+          '<div class="bt-card-line">' +
+            '<span class="bt-kv"><span class="muted">조건</span> ' + bmFnButton(b.cond) + '</span>' +
+            '<span class="bt-kv"><span class="muted">액션</span> ' + bmFnButton(b.act) + '</span>' +
+            (args ? '<span class="bt-kv"><span class="muted">인자</span> <span class="mono">' + esc(args) + '</span></span>' : '') +
+            (strs ? '<span class="bt-kv"><span class="muted">문자열</span> <span class="mono">' + esc(strs) + '</span></span>' : '') +
+          '</div>' +
+        '</div>';
+    }
+    return (
+      (bs.owners.length > 1 ? '<div class="bm-owners" data-tr-sec="buttons">' + bs.owners.map(function (o) { return '<span>' + esc(o) + '</span>'; }).join(', ') + '</div>' : '') +
+      '<div class="bt-table-wrap">' +
+        '<table class="u-table bt-table"><thead><tr>' +
+          '<th>위치</th><th>버튼</th><th>조건 함수</th><th>액션 함수</th><th>인자</th><th>문자열</th>' +
+        '</tr></thead><tbody>' + trs + '</tbody></table>' +
+      '</div>' +
+      '<div class="bt-cards">' + cards + '</div>'
+    );
+  }
+
+  // One function: every button that uses it (set name · button name / set address); the code line is full-only
+  function bmFnBody(fn) {
+    var uses = state.fnUses.get(fn.addr) || [];
+    var html = '';
+    for (var i = 0; i < uses.length; i++) {
+      var bs = uses[i].bs;
+      html +=
+        '<button type="button" class="bl-row" data-bm-set="' + esc(bs.id) + '" data-bm-btn="' + bs.buttons.indexOf(uses[i].btn) + '">' +
+          '<span class="bl-main" data-tr-sec="buttons">' + fmtSetName(bs.ownerShort || bs.id, bs.ownerType) + '</span>' +
+          '<span class="bl-side">' + esc(uses[i].btn.name) + '</span>' +
+          '<span class="bl-sub"><span class="mono bl-addr">' + esc(bs._hexStart) + '</span></span>' +
+        '</button>';
+    }
+    return (fn.code ? '<div class="fn-code">' + esc(fn.code) + '</div>' : '') + '<div class="bl-list">' + html + '</div>';
+  }
+
+  function bmRender(opener) {
+    var m = state.btnModal;
+    if (!m) return;
+    var scr = m.stack[m.stack.length - 1];
+    var prev = m.stack.length > 1 ? m.stack[m.stack.length - 2] : null;
+    var opts = {
+      size: 'lg',
+      tall: true,
+      opener: opener,
+      back: prev ? bmScreenName(prev) : '',
+      onBack: bmBack,
+      onClose: function () { state.btnModal = null; }
+    };
+    if (scr.kind === 'set') {
+      var bs = state.buttonSetById.get(scr.id);
+      opts.title = bs.ownerShort || bs.id;
+      opts.subtitle = bs._hexStart + ' · 버튼 ' + bs.buttons.length;
+      opts.body = bmSetBody(bs, scr.btnIdx);
+      opts.onMount = function (tb, bd) {
+        var hiEl = bd.querySelector(isMobileLayout() || window.innerWidth <= 720 ? '.bt-card[data-bm-hi]' : 'tr[data-bm-hi]');
+        if (hiEl && hiEl.scrollIntoView) hiEl.scrollIntoView({ block: 'nearest' });
+      };
+    } else if (scr.kind === 'fn') {
+      var fn = state.fnByAddr.get(scr.addr);
+      opts.title = fnLeadNames(fn);
+      opts.subtitle = fn.hex + ' · ' + FN_USE_LABEL[fn.use] + ' · 버튼 ' + fn.count;
+      opts.body = bmFnBody(fn);
+    } else {
+      var sumRow = state.rowById.get(FN_KIND_ROW.button);
+      var nButtons = 0;
+      for (var i = 0; i < state.buttonSets.length; i++) nButtons += state.buttonSets[i].buttons.length;
+      opts.title = sumRow ? sumRow.n.replace(/\s*\(.*\)$/, '') : '';
+      opts.subtitle = (sumRow ? sumRow._hex : '') + ' · 묶음 ' + state.buttonSets.length + ' · 버튼 ' + nButtons;
+      opts.toolbar = bmListToolbar();
+      opts.onMount = function (tb, bd) {
+        bmRenderList(tb, bd);
+        if (m.listScroll) bd.scrollTop = m.listScroll;
+        var inp = tb.querySelector('#u-bm-search');
+        if (inp) {
+          inp.addEventListener('input', function () {
+            m.query = inp.value;
+            bmRenderList(tb, bd);
+            bd.scrollTop = 0;
+          });
+        }
+      };
+    }
+    openModal(opts);
+    els.commonModalTitle.setAttribute('data-tr-sec', 'buttons');  // a set's name (the screens before it in the back label)
+    els.commonModalBack.setAttribute('data-tr-sec', 'buttons');
+  }
+
+  function bmPush(scr) {
+    var m = state.btnModal;
+    if (!m) return;
+    if (m.stack[m.stack.length - 1].kind === 'list' && els.commonModalBody) m.listScroll = els.commonModalBody.scrollTop;
+    m.stack.push(scr);
+    bmRender();
+  }
+
+  function bmBack() {
+    var m = state.btnModal;
+    if (!m || m.stack.length < 2) return;
+    m.stack.pop();
+    bmRender();
+  }
+
+  // hit: a dictionary address search that lies inside a set opens straight on that set (its button marked)
+  function openButtonsModal(opener, hit) {
+    state.btnModal = { stack: [{ kind: 'list' }], tab: 'sets', query: '', fnUse: 'all', listScroll: 0 };
+    if (hit) state.btnModal.stack.push({ kind: 'set', id: hit.bs.id, btnIdx: hit.btnIdx });
+    bmRender(opener);
+  }
+
+  // 18 unit-info functions (0x5193A0 +0x04 / +0x08) as a lookup modal: address · use · units
+  function openUnitInfoModal(opener) {
+    function renderBody(bd, qStr) {
+      var tokens = (qStr || '').trim().toLowerCase().split(/\s+/).filter(Boolean);
+      var trs = '';
+      var n = 0;
+      for (var i = 0; i < state.unitInfoFns.length; i++) {
+        var f = state.unitInfoFns[i];
+        var hay = [f.hex, FN_USE_LABEL[f.use]].concat(f.units.map(function (u) { return u[1] || ('유닛 ' + u[0]); })).join('\n').toLowerCase();
+        var ok = true;
+        for (var t = 0; t < tokens.length; t++) {
+          if (hay.indexOf(tokens[t].replace(/^0x/, '')) === -1) {
+            ok = false;
+            break;
+          }
+        }
+        if (!ok) continue;
+        n++;
+        trs +=
+          '<tr>' +
+            '<td><button type="button" class="copy-inline" data-copy="' + esc(f.hex) + '">' + esc(f.hex) + '</button></td>' +
+            '<td class="fn-use-cell">' + esc(FN_USE_LABEL[f.use]) + '</td>' +
+            '<td>' + esc(unitLeadNames(f.units)) + (f.code ? '<div class="fn-code">' + esc(f.code) + '</div>' : '') + '</td>' +
+          '</tr>';
+      }
+      bd.innerHTML = n
+        ? '<table class="u-table fn-ui-table"><thead><tr><th>주소</th><th>쓰임</th><th>유닛</th></tr></thead><tbody>' + trs + '</tbody></table>'
+        : '<div class="u-modal-empty">일치 없음</div>';
+    }
+
+    openModal({
+      title: '유닛 정보 함수',
+      toolbar: '<input type="search" class="u-modal-search" id="u-fn-search" placeholder="필터" aria-label="필터">',
+      body: '',
+      size: 'md',
+      opener: opener,
+      onMount: function (tb, bd) {
+        renderBody(bd, '');
+        var fInp = tb.querySelector('#u-fn-search');
+        if (fInp) {
+          fInp.addEventListener('input', function () {
+            renderBody(bd, fInp.value);
+          });
+        }
+      }
+    });
+  }
+
+  /* Table & Byte-Map Views */
+  function renderActiveView() {
+    var useByteMap = state.navType === 'struct' && state.viewMode === 'bytemap';
+    els.bytemapSection.hidden = !useByteMap;
+    els.tableSection.hidden = useByteMap;
+
+    if (useByteMap) renderByteMap();
+    else renderTableReset();
+  }
+
+  function renderStatusBanner() {
+    var info = state.bannerInfo;
+    if (!info) {
+      els.statusBanner.hidden = true;
+      els.statusBanner.innerHTML = '';
+      return;
+    }
+    if (info.kind === 'outside') {
+      els.statusBanner.innerHTML =
+        '<span data-tr-tpl="현재 필터 밖에서 {n}건 일치">현재 필터 밖에서 <strong>' + info.count.toLocaleString() + '건</strong> 일치</span>' +
+        '<button type="button" class="compact-btn" id="banner-clear-filters">필터 해제하고 보기</button>';
+      els.statusBanner.hidden = false;
+    } else if (info.kind === 'extra-cats') {
+      els.statusBanner.innerHTML =
+        '<span data-tr-tpl="가상·더미·미지원 항목 {n}건 추가 일치">가상·더미·미지원 항목 <strong>' + info.count.toLocaleString() + '건</strong> 추가 일치</span>' +
+        '<button type="button" class="compact-btn" id="banner-show-all-cats">전체에서 보기</button>';
+      els.statusBanner.hidden = false;
+    }
+  }
+
+  function renderTableReset() {
+    renderStatusBanner();
+
+    els.tableBody.innerHTML = '';
+    state.renderedCount = 0;
+
+    if (state.filteredRows.length === 0) {
+      var actions = [];
+      if (getActiveFilterChips().length > 0) {
+        actions.push('<button type="button" class="compact-btn" id="empty-clear-filters">필터 지우기</button>');
+      }
+      // v3.23: 전체에서 검색 only when a wider search finds something
+      if (state.query.trim() && state.rows.some(function (r) { return applyQueryToRow(r, parseSearchQuery(state.query), null, false); })) {
+        actions.push('<button type="button" class="compact-btn primary-btn" id="empty-search-all">전체에서 검색</button>');
+      }
+      els.tableEmpty.innerHTML =
+        '<div>일치하는 주소 없음</div>' +
+        (actions.length ? '<div class="empty-state-actions">' + actions.join('') + '</div>' : '');
+      els.tableEmpty.hidden = false;
+      els.loadMoreBar.hidden = true;
+      return;
+    }
+
+    els.tableEmpty.hidden = true;
+    appendTableBatch();
+  }
+
+  function buildRowHtml(row) {
+    var isCrashWrite = row.perm === 'RO!' || Boolean(row.probe && row.probe.cls === 'crash-write');
+    var rowClasses = ['row-' + row.k];
+    if (isCrashWrite) rowClasses.push('row-crash-write');
+    if (row.warn && row.warn.type === 'bug') rowClasses.push('row-warn-bug');
+    else if (row.warn && row.warn.type === 'align') rowClasses.push('row-warn-align');
+    if (row.id === state.selectedId) rowClasses.push('selected');
+    else if (row.id === state.focusedId) rowClasses.push('kbd-focus');
+
+    var addrCell = '';
+    if (state.navType === 'struct' && row._offset !== null) {
+      addrCell = esc(fmtOffset(row._offset)) +
+        (row._hex ? '<span class="addr-sub">' + esc(row._hex.slice(2)) + '</span>' : '');
+    } else if (row._hex) {
+      addrCell = esc(row._hex);
+    } else if (row._offset !== null) {
+      addrCell = esc(fmtOffset(row._offset));
+    } else {
+      addrCell = '<span class="muted">-</span>';
+    }
+
+    var primaryHtml = row._primary
+      ? '<span class="name-primary">' + esc(row._primary) + '</span>'
+      : '<span class="name-primary name-empty">(' + esc(KIND_SHORT[row.k] || '이름 없음') + ')</span>';
+
+    var secondaryHtml = row._secondary
+      ? '<span class="name-secondary">' + esc(row._secondary) + '</span>'
+      : '';
+
+    var ptrHtml = renderPtrPill(row.ptr);
+    var nonEngineHtml = (state.isFull && row.nonEngine) ? renderNonEnginePill(true) : '';
+    var spanHtml = (state.isFull && row.probe && row.probe.span && state.storageOnly)
+      ? '<span class="span-pill" title="중간·끝단 오프셋 전 구간 확인 통과">전 구간 확인</span>'
+      : '';
+
+    var akaMatched = state.akaMatchMap.get(row.id);
+    var akaHtml = akaMatched
+      ? '<span class="aka-pill" title="별칭 일치">별칭: ' + esc(akaMatched) + '</span>'
+      : '';
+
+    var hitText = state.hitMetaMap.get(row.id);
+    var hitHtml = hitText ? '<span class="hit-pill">' + esc(hitText) + '</span>' : '';
+    var warnHtml = (isCrashWrite && !row.warn)
+      ? '<span class="warn-pill" title="쓰기 시 게임 크래시 발생 — 쓰기 금지">쓰기 금지</span>'
+      : '';
+    var rowWarnHtml = renderWarnPill(row.warn);
+
+    var groupCell = '';
+    if (row.k === 'named') {
+      groupCell = esc(row.dat || row._groupName || row.g || '-');
+    } else {
+      groupCell = '<span class="kind-tag kind-tag-' + esc(row.k) + '">' + esc(KIND_SHORT[row.k] || row.k) + '</span>';
+    }
+
+    var mobileMetaPills = nonEngineHtml + ptrHtml + spanHtml;
+
+    return (
+      '<tr class="' + rowClasses.join(' ') + '" data-row-id="' + esc(row.id) + '">' +
+        '<td class="cell-addr">' + addrCell + '</td>' +
+        '<td class="cell-size">' +
+          '<span>' + esc(fmtSizeCompact(row)) + '</span>' +
+          (mobileMetaPills ? '<span class="mobile-meta-pills">' + mobileMetaPills + '</span>' : '') +
+        '</td>' +
+        '<td class="cell-name"><div class="cell-name-inner">' +
+          '<div class="name-line-main">' + hitHtml + warnHtml + rowWarnHtml + primaryHtml + '</div>' +
+          secondaryHtml +
+          '<div class="name-pills-desktop">' + ptrHtml + nonEngineHtml + spanHtml + akaHtml + '</div>' +
+        '</div></td>' +
+        '<td class="cell-group">' + groupCell + '</td>' +
+        '<td class="cell-perm">' + renderPermBadge(row.perm) + '</td>' +
+        '<td class="cell-v">' + renderVBadge(row.v, true) + '</td>' +
+      '</tr>'
+    );
+  }
+
+  function appendTableBatch() {
+    var total = state.filteredRows.length;
+    if (state.renderedCount >= total) {
+      els.loadMoreBar.hidden = true;
+      return;
+    }
+
+    var nextEnd = Math.min(total, state.renderedCount + BATCH_SIZE);
+    var chunks = [];
+    for (var i = state.renderedCount; i < nextEnd; i++) {
+      chunks.push(buildRowHtml(state.filteredRows[i]));
+    }
+    els.tableBody.insertAdjacentHTML('beforeend', chunks.join(''));
+    state.renderedCount = nextEnd;
+
+    if (state.renderedCount < total) {
+      var remaining = total - state.renderedCount;
+      els.loadMoreStatus.textContent = state.renderedCount.toLocaleString() + ' / ' + total.toLocaleString() + '건 표시';
+      els.loadMoreBtn.textContent = '더 보기 (+' + Math.min(BATCH_SIZE, remaining).toLocaleString() + '건)';
+      els.loadMoreBar.hidden = false;
+    } else {
+      els.loadMoreBar.hidden = true;
+    }
+  }
+
+  function ensureRowRenderedAndScroll(rowId, blockMode) {
+    if (!rowId) return;
+    if (state.viewMode === 'table') {
+      var idx = -1;
+      for (var i = 0; i < state.filteredRows.length; i++) {
+        if (state.filteredRows[i].id === rowId) { idx = i; break; }
+      }
+      if (idx !== -1) {
+        while (idx >= state.renderedCount && state.renderedCount < state.filteredRows.length) {
+          appendTableBatch();
+        }
+      }
+    }
+    var selector = state.viewMode === 'bytemap'
+      ? ('.bm-cell[data-row-id="' + CSS.escape(rowId) + '"]')
+      : ('tr[data-row-id="' + CSS.escape(rowId) + '"]');
+    var targetEl = document.querySelector(selector);
+    if (targetEl && targetEl.scrollIntoView) {
+      targetEl.scrollIntoView({ block: blockMode || 'nearest' });
+    }
+  }
+
+  function syncKeyboardFocusUI() {
+    var prev = els.tableBody.querySelectorAll('tr.kbd-focus');
+    for (var i = 0; i < prev.length; i++) prev[i].classList.remove('kbd-focus');
+    if (!state.focusedId || state.focusedId === state.selectedId) return;
+    var tr = els.tableBody.querySelector('tr[data-row-id="' + CSS.escape(state.focusedId) + '"]');
+    if (tr) tr.classList.add('kbd-focus');
+  }
+
+  function moveKeyboardFocus(delta) {
+    if (state.filteredRows.length === 0) return;
+    if (!els.detailPanel.hidden && state.selectedId) {
+      navigateDetail(delta);
+      return;
+    }
+    var curIdx = -1;
+    if (state.focusedId) {
+      for (var i = 0; i < state.filteredRows.length; i++) {
+        if (state.filteredRows[i].id === state.focusedId) { curIdx = i; break; }
+      }
+    }
+    var nextIdx;
+    if (curIdx === -1) {
+      nextIdx = delta > 0 ? 0 : state.filteredRows.length - 1;
+    } else {
+      nextIdx = Math.max(0, Math.min(state.filteredRows.length - 1, curIdx + delta));
+    }
+    var target = state.filteredRows[nextIdx];
+    state.focusedId = target.id;
+    ensureRowRenderedAndScroll(target.id, 'nearest');
+    syncKeyboardFocusUI();
+  }
+
+  /* Struct Byte-Map */
+  function getByteMapCols() {
+    if (isMobileLayout()) return 4;
+    if (state.bmColsPref === 8 || state.bmColsPref === 16) return state.bmColsPref;
+    var wsW = (els.workspace && els.workspace.clientWidth) ? els.workspace.clientWidth : window.innerWidth;
+    return wsW < 1080 ? 8 : 16;
+  }
+
+  function renderByteMap() {
+    var st = state.structMap.get(state.navId);
+    if (!st) {
+      els.bytemapSection.innerHTML = '';
+      return;
+    }
+
+    var cols = getByteMapCols();
+    state.lastBmCols = cols;
+    var stride = st.stride || 0;
+    var padHex = stride >= 0x10000 ? 5 : (stride >= 0x100 ? 3 : 2);
+
+    var fields = [];
+    var extraFields = [];
+    for (var i = 0; i < state.filteredRows.length; i++) {
+      var r = state.filteredRows[i];
+      var off = r._offset;
+      if (off === null && r._addr !== null && st._base !== null) off = r._addr - st._base;
+      if (off === null || off < 0) continue;
+      if (off >= stride || r.nativeOnly) {
+        extraFields.push({ row: r, off: off });
+        continue;
+      }
+      var sz = st.items === 1
+        ? Math.max(1, r.tot || (r.s * Math.max(1, r.c || 1)) || 1)
+        : Math.max(1, r.s || 1);
+      fields.push({ row: r, start: off, end: Math.min(stride, off + sz), rawSize: sz });
+    }
+
+    fields.sort(function (a, b) {
+      if (a.start !== b.start) return a.start - b.start;
+      return (b.end - b.start) - (a.end - a.start);
+    });
+
+    var cleanFields = [];
+    var occupiedUntil = 0;
+    for (var f = 0; f < fields.length; f++) {
+      if (fields[f].start < occupiedUntil) continue;
+      cleanFields.push(fields[f]);
+      occupiedUntil = fields[f].end;
+    }
+
+    if (cleanFields.length === 0) {
+      els.bytemapSection.innerHTML =
+        '<div class="empty-state"><div>표시할 구조체 필드 없음</div>' +
+        '<div class="empty-state-actions"><button type="button" class="compact-btn" id="bm-clear-filters">필터 지우기</button></div></div>';
+      return;
+    }
+
+    var colsToggleHtml = stride <= 512
+      ? (
+        '<div class="segmented bm-cols-toggle-wrap" role="group" aria-label="행당 바이트 수">' +
+          '<button type="button" class="segmented-btn' + (cols === 8 ? ' active' : '') + '" data-bm-cols="8">8B</button>' +
+          '<button type="button" class="segmented-btn' + (cols === 16 ? ' active' : '') + '" data-bm-cols="16">16B</button>' +
+        '</div>'
+      )
+      : '';
+
+    var toolbarHtml =
+      '<div class="bytemap-toolbar">' +
+        '<div class="bytemap-legend">' +
+          '<span class="bm-leg-item"><i class="bm-leg-box bm-leg-rw"></i>RW</span>' +
+          '<span class="bm-leg-item"><i class="bm-leg-box bm-leg-rwc"></i>RW*</span>' +
+          '<span class="bm-leg-item"><i class="bm-leg-box bm-leg-ro"></i>RO</span>' +
+          '<span class="bm-leg-item"><i class="bm-leg-box bm-leg-var"></i>VAR</span>' +
+          '<span class="bm-leg-item"><i class="bm-leg-box bm-leg-dmy"></i>DMY</span>' +
+          '<span class="bm-leg-item"><i class="bm-leg-box bm-leg-fix"></i>FIX</span>' +
+          '<span class="bm-leg-item"><i class="bm-leg-box bm-leg-na"></i>N/A</span>' +
+          '<span class="bm-leg-item"><i class="bm-leg-box bm-leg-bug"></i>RO!·SC:R 버그</span>' +
+          '<span class="bm-leg-item"><i class="bm-leg-box bm-leg-align"></i>포인터 정렬</span>' +
+        '</div>' +
+        colsToggleHtml +
+        ((state.query || '').trim() ? '<span class="bm-hits mono">' + cleanFields.length.toLocaleString() + '건</span>' : '') +
+      '</div>';
+
+    function applyBmPermClass(clsArr, rowObj) {
+      if (rowObj.perm === 'RW') clsArr.push('bm-perm-rw');
+      else if (rowObj.perm === 'RW*') clsArr.push('bm-perm-rwc');
+      else if (rowObj.perm === 'RO' || rowObj.perm === 'RO!') clsArr.push('bm-perm-ro');
+      else if (rowObj.perm === 'VAR') clsArr.push('bm-perm-var');
+      else if (rowObj.perm === 'DMY') clsArr.push('bm-perm-dmy');
+      else if (rowObj.perm === 'FIX') clsArr.push('bm-perm-fix');
+    }
+
+    if (stride > 512) {
+      var blk = [toolbarHtml, '<div class="bm-block-list">'];
+      var cur = 0;
+      for (var bi = 0; bi < cleanFields.length; bi++) {
+        var bf = cleanFields[bi];
+        if (bf.start > cur) {
+          blk.push(
+            '<div class="bm-block-gap">' +
+              '<span class="mono">' + esc(fmtOffset(cur, padHex)) + '..' + esc(fmtOffset(bf.start - 1, padHex)) + '</span>' +
+              '<span>미등록/빈 구간 (' + (bf.start - cur).toLocaleString() + 'B)</span>' +
+            '</div>'
+          );
+        }
+        var br = bf.row;
+        var bCls = ['bm-cell', 'bm-block-item', 'bm-k-' + br.k];
+        applyBmPermClass(bCls, br);
+        if ((br.warn && br.warn.type === 'bug') || br.perm === 'RO!') bCls.push('bm-warn-bug');
+        else if (br.warn && br.warn.type === 'align') bCls.push('bm-warn-align');
+        if (br.id === state.selectedId) bCls.push('selected');
+        var bRange = fmtOffset(bf.start, padHex) + (bf.end - bf.start > 1 ? '..' + fmtOffset(bf.end - 1, padHex) : '');
+        var bLabel = br.n || br.ko || '(' + (KIND_SHORT[br.k] || '이름 없음') + ')';
+        var bSub = br.n && br.ko && br.n !== br.ko ? ' · ' + br.ko : '';
+        blk.push(
+          '<button type="button" class="' + bCls.join(' ') + '" data-row-id="' + esc(br.id) + '">' +
+            '<span class="bm-block-range mono">' + esc(bRange) + '</span>' +
+            '<span class="bm-block-size mono">' + esc(fmtSizeCompact(br)) + '</span>' +
+            '<span class="bm-block-name">' + esc(bLabel) + '<span class="muted">' + esc(bSub) + '</span></span>' +
+            '<span class="bm-block-rwv">' + renderPermBadge(br.perm) + (state.isFull ? (' ' + renderVBadge(br.v)) : '') + '</span>' +
+          '</button>'
+        );
+        cur = bf.end;
+      }
+      if (cur < stride) {
+        blk.push(
+          '<div class="bm-block-gap">' +
+            '<span class="mono">' + esc(fmtOffset(cur, padHex)) + '..' + esc(fmtOffset(stride - 1, padHex)) + '</span>' +
+            '<span>미등록/빈 구간 (' + (stride - cur).toLocaleString() + 'B)</span>' +
+          '</div>'
+        );
+      }
+      blk.push('</div>');
+      els.bytemapSection.innerHTML = blk.join('');
+      return;
+    }
+
+    var totalRows = Math.ceil(stride / cols);
+    var out = [toolbarHtml];
+    out.push('<div class="bytemap-grid bm-cols-' + cols + (padHex >= 4 ? ' bm-wide-ruler' : '') + '">');
+    out.push('<div class="bm-header"><div class="bm-ruler">오프셋</div>');
+    for (var c = 0; c < cols; c++) {
+      out.push('<div class="bm-col-head">+' + c.toString(16).toUpperCase() + '</div>');
+    }
+    out.push('</div>');
+
+    var bmQuery = Boolean((state.query || '').trim());
+    for (var rIdx = 0; rIdx < totalRows; rIdx++) {
+      var rowStart = rIdx * cols;
+      var rowEnd = Math.min(stride, rowStart + cols);
+      // v3.23: while a query is on, a line without a matching field is not drawn
+      if (bmQuery && !cleanFields.some(function (cf) { return cf.start < rowEnd && cf.end > rowStart; })) continue;
+      out.push('<div class="bm-row">');
+      out.push('<div class="bm-ruler">' + esc(fmtOffset(rowStart, padHex)) + '</div>');
+
+      var cursor = rowStart;
+      for (var fi = 0; fi < cleanFields.length; fi++) {
+        var fld = cleanFields[fi];
+        if (fld.end <= cursor) continue;
+        if (fld.start >= rowEnd) break;
+
+        if (fld.start > cursor) {
+          var gapLen = fld.start - cursor;
+          out.push(
+            '<div class="bm-gap" style="grid-column:span ' + gapLen + '" title="빈 구간 ' +
+            esc(fmtOffset(cursor, padHex)) + ' (' + gapLen + 'B)">' + (gapLen >= 2 ? gapLen + 'B' : '') + '</div>'
+          );
+          cursor = fld.start;
+        }
+
+        var segEnd = Math.min(rowEnd, fld.end);
+        var segLen = segEnd - cursor;
+        var isCont = cursor > fld.start;
+        var row = fld.row;
+        var isCrash = row.perm === 'RO!' || Boolean(row.probe && row.probe.cls === 'crash-write');
+        var isBugWarn = Boolean((row.warn && (row.warn.type === 'bug' || row.warn.type === 'clobber')) || isCrash);
+        var isAlignWarn = Boolean(row.warn && row.warn.type === 'align');
+
+        var cls = ['bm-cell', 'bm-k-' + row.k];
+        applyBmPermClass(cls, row);
+        if (isBugWarn) cls.push('bm-warn-bug');
+        else if (isAlignWarn) cls.push('bm-warn-align');
+        if (segLen === 1 && cols === 16) cls.push('bm-span-1');
+        if (row.id === state.selectedId) cls.push('selected');
+
+        var label = row.ko || row.n || KIND_SHORT[row.k] || '';
+        var tip = fmtOffset(fld.start, padHex) + ' · ' +
+          (row.n || row.ko || KIND_SHORT[row.k]) +
+          (row.n && row.ko && row.n !== row.ko ? ' (' + row.ko + ')' : '') +
+          ' · ' + row.s + 'B · ' + row.perm +
+          (state.isFull && row.v ? ' · V:' + row.v : '') +
+          (row.warn ? (' — [' + warnLabel(row.warn) + '] ' + row.warn.msg) : '');
+
+        var offText = isCont ? '↳' : fmtOffset(fld.start, 2);
+        if (!isCont && row._nativeOffset !== null && row._nativeOffset !== fld.start && segLen >= 3) {
+          offText += ' (실제 ' + fmtOffset(row._nativeOffset, 2) + ')';
+        }
+        var szText = isCont ? '' : (row.s + 'B');
+        var warnMarkHtml = '';
+        if (!isCont && isBugWarn) warnMarkHtml = '<span class="bm-warn-mark bm-warn-mark-bug" aria-label="버그 주의">!</span>';
+        else if (!isCont && isAlignWarn) warnMarkHtml = '<span class="bm-warn-mark bm-warn-mark-align" aria-label="정렬 주의">!</span>';
+
+        out.push(
+          '<button type="button" class="' + cls.join(' ') + '" style="grid-column:span ' + segLen + '" ' +
+          'data-row-id="' + esc(row.id) + '" title="' + esc(tip) + '">' +
+            '<span class="bm-cell-top"><span>' + esc(offText) + '</span><span>' + warnMarkHtml + (warnMarkHtml ? '' : '<span class="bm-cell-sz">' + esc(szText) + '</span>') + '</span></span>' +
+            '<span class="bm-cell-name">' + esc(label) + '</span>' +
+          '</button>'
+        );
+
+        cursor = segEnd;
+      }
+
+      if (cursor < rowEnd) {
+        var tailGap = rowEnd - cursor;
+        out.push(
+          '<div class="bm-gap" style="grid-column:span ' + tailGap + '" title="빈 구간 ' +
+          esc(fmtOffset(cursor, padHex)) + ' (' + tailGap + 'B)">' + (tailGap >= 2 ? tailGap + 'B' : '') + '</div>'
+        );
+      }
+
+      out.push('</div>');
+    }
+
+    out.push('</div>');
+
+    if (extraFields.length > 0) {
+      extraFields.sort(function (a, b) { return a.off - b.off; });
+      out.push('<div class="bm-extra-section">');
+      out.push('<div class="bm-extra-title">엔진 실제 추가 필드 (논리 ' + stride + 'B 범위 밖)</div>');
+      out.push('<div class="bm-extra-list">');
+      for (var ef = 0; ef < extraFields.length; ef++) {
+        var er = extraFields[ef].row;
+        var eCls = ['bm-cell', 'bm-k-' + er.k];
+        applyBmPermClass(eCls, er);
+        if (er.id === state.selectedId) eCls.push('selected');
+        out.push(
+          '<button type="button" class="' + eCls.join(' ') + '" data-row-id="' + esc(er.id) + '">' +
+            '<span class="bm-cell-top"><span>' + esc(fmtOffset(extraFields[ef].off, padHex)) + '</span><span class="bm-cell-sz">' + esc(er.s + 'B') + '</span></span>' +
+            '<span class="bm-cell-name">' + esc(er.ko || er.n || KIND_SHORT[er.k]) + '</span>' +
+          '</button>'
+        );
+      }
+      out.push('</div></div>');
+    }
+
+    els.bytemapSection.innerHTML = out.join('');
+  }
+
+  /* Detail Panel */
+  function openDetail(rowId, pushHistory, opener) {
+    var row = state.rowById.get(rowId);
+    if (!row) return;
+
+    var fromOther = state.section !== 'dict';
+    if (fromOther) setSection('dict', { updateHash: false });
+    var wasOpen = !els.detailPanel.hidden;
+    state.selectedId = row.id;
+    state.focusedId = row.id;
+    renderDetailContent(row);
+    els.detailPanel.hidden = false;
+    // v3.23: a panel hidden while its content changed keeps the old scroll; every box up to the panel starts at the top
+    for (var sc = els.detailBody; sc; sc = sc === els.detailPanel ? null : sc.parentElement) sc.scrollTop = 0;
+
+    syncRowSelectionUI();
+    updateDetailPosition();
+
+    if (pushHistory !== false) {
+      if (!wasOpen) {
+        pushOverlayEntry('detail', opener || document.activeElement, row.id);
+        var dTop = state.overlayStack[state.overlayStack.length - 1];
+        if (fromOther && dTop && dTop.type === 'detail') dTop.fromOther = true;
+      } else {
+        replaceUrlHash(row.id);
+      }
+    }
+
+    syncLayoutClasses();
+  }
+
+  function closeDetail(useHistory) {
+    if (!state.selectedId && els.detailPanel.hidden) return;
+    if (useHistory !== false) {
+      requestCloseOverlay('detail');
+    } else {
+      closeOverlayDirect('detail', false);
+    }
+  }
+
+  function syncRowSelectionUI() {
+    var prevSel = document.querySelectorAll('.addr-table tbody tr.selected, .bm-cell.selected, .addr-table tbody tr.kbd-focus');
+    for (var i = 0; i < prevSel.length; i++) {
+      prevSel[i].classList.remove('selected', 'kbd-focus');
+    }
+    if (state.selectedId) {
+      var curSel = document.querySelectorAll('[data-row-id="' + CSS.escape(state.selectedId) + '"]');
+      for (var j = 0; j < curSel.length; j++) curSel[j].classList.add('selected');
+    } else if (state.focusedId) {
+      syncKeyboardFocusUI();
+    }
+  }
+
+  function updateDetailPosition() {
+    if (!state.selectedId) return;
+    var idx = -1;
+    for (var i = 0; i < state.filteredRows.length; i++) {
+      if (state.filteredRows[i].id === state.selectedId) {
+        idx = i;
+        break;
+      }
+    }
+    var posText = idx === -1 ? '' : ((idx + 1).toLocaleString() + ' / ' + state.filteredRows.length.toLocaleString());
+    var prevDis = idx <= 0;
+    var nextDis = idx === -1 || idx >= state.filteredRows.length - 1;
+
+    els.detailPos.textContent = posText;
+    els.detailPrev.disabled = prevDis;
+    els.detailNext.disabled = nextDis;
+    if (els.detailMPos) els.detailMPos.textContent = idx === -1 ? '' : ((idx + 1).toLocaleString() + '/' + state.filteredRows.length.toLocaleString());
+    if (els.detailMPrev) els.detailMPrev.disabled = prevDis;
+    if (els.detailMNext) els.detailMNext.disabled = nextDis;
+  }
+
+  function navigateDetail(delta) {
+    if (!state.selectedId || state.filteredRows.length === 0) return;
+    var idx = -1;
+    for (var i = 0; i < state.filteredRows.length; i++) {
+      if (state.filteredRows[i].id === state.selectedId) {
+        idx = i;
+        break;
+      }
+    }
+    if (idx === -1) return;
+    var nextIdx = idx + delta;
+    if (nextIdx < 0 || nextIdx >= state.filteredRows.length) return;
+
+    var target = state.filteredRows[nextIdx];
+    openDetail(target.id, true);
+    ensureRowRenderedAndScroll(target.id, 'nearest');
+  }
+
+  function openDetailRelated(targetId) {
+    var row = state.rowById.get(targetId);
+    if (!row) return;
+    var wasOpen = !els.detailPanel.hidden;
+    openDetail(targetId, !wasOpen);
+    if (wasOpen) {
+      state.detailJumpCount++;
+      try {
+        history.pushState(
+          { eudOverlay: 'detail', depth: state.overlayStack.length, jumpIndex: state.detailJumpCount },
+          '',
+          '#' + targetId
+        );
+      } catch (e) {
+        window.location.hash = '#' + targetId;
+      }
+    }
+    if (state.filteredRows.some(function (r) { return r.id === targetId; })) {
+      ensureRowRenderedAndScroll(targetId, 'nearest');
+    }
+  }
+
+  function renderInternalSourcesHtml(sources) {
+    if (!Array.isArray(sources) || sources.length === 0) return '';
+    var cards = [];
+    for (var i = 0; i < sources.length; i++) {
+      var s = sources[i];
+      if (!s || typeof s !== 'object') continue;
+      var badges = [];
+      if (s.src_id) badges.push('<span class="src-badge src-badge-id">' + esc(s.src_id) + '</span>');
+      if (s.src_kind) badges.push('<span class="src-badge">' + esc(s.src_kind) + '</span>');
+      if (s.judg) badges.push('<span class="src-badge">' + esc(s.judg) + '</span>');
+      if (s.verify) {
+        var okCls = s.verify === '확인됨' ? ' src-badge-ok' : '';
+        badges.push('<span class="src-badge' + okCls + '">' + esc(s.verify) + '</span>');
+      }
+      cards.push(
+        '<div class="src-card">' +
+          (badges.length ? '<div class="src-meta">' + badges.join('') + '</div>' : '') +
+          (s.summary ? '<p class="src-summary">' + esc(s.summary) + '</p>' : '') +
+          (s.quote ? '<blockquote class="src-quote">' + esc(s.quote) + '</blockquote>' : '') +
+        '</div>'
+      );
+    }
+    return '<div class="src-list">' + cards.join('') + '</div>';
+  }
+
+  // v3.23: a line may break after a middle dot glued to words (A·B), so a long English word is not cut in two; such a
+  // text is translated as a whole (data-tr-whole), its break points making separate text pieces
+  function wbrDots(t) {
+    return esc(t).replace(/·(?=\S)/g, '·<wbr>');
+  }
+
+  function dotLi(t) {
+    return /·\S/.test(t) ? '<li data-tr-whole="text" data-ko="' + esc(t) + '">' + wbrDots(t) + '</li>' : '<li>' + esc(t) + '</li>';
+  }
+
+  function renderBulletList(items, extraCls) {
+    if (!Array.isArray(items) || items.length === 0) return '';
+    var lis = '';
+    for (var i = 0; i < items.length; i++) {
+      if (items[i]) lis += dotLi(items[i]);
+    }
+    if (!lis) return '';
+    return '<ul class="detail-bullets' + (extraCls ? (' ' + extraCls) : '') + '">' + lis + '</ul>';
+  }
+
+  function renderDetailContent(row) {
+    var html = [];
+
+    // 1. Title & top badges ([perm] first, no EUDDB tags in public)
+    var mainTitle = row._primary || '(' + (KIND_SHORT[row.k] || '이름 없음') + ')';
+    var topBadges = renderPermBadge(row.perm);
+    if (row._cat === 'non-engine') {
+      if (row.k === 'unknown') {
+        topBadges += '<span class="kind-tag kind-tag-unknown">' + esc(KIND_LABEL.unknown) + '</span>';
+      } else if (!state.isFull || !row.nonEngine) {
+        topBadges += '<span class="kind-tag kind-tag-eud-internal">가상·더미</span>';
+      }
+    } else {
+      topBadges += '<span class="kind-tag kind-tag-' + esc(row.k) + '">' + esc(KIND_LABEL[row.k] || row.k) + '</span>';
+    }
+    if (row.l) topBadges += renderLBadge(row.l);
+    topBadges += renderWarnPill(row.warn);
+    if (state.isFull) {
+      if (row.v) topBadges += renderVBadge(row.v, false);
+      topBadges += renderDiffPill(row.euddbSrc);
+      if (row.nonEngine) topBadges += renderNonEnginePill(true);
+      if (row.euddbType) topBadges += '<span class="kind-tag">EUDDB: ' + esc(row.euddbType) + '</span>';
+    }
+    if (row.nativeOnly) topBadges += '<span class="kind-tag">엔진 물리 전용</span>';
+
+    html.push(
+      '<div class="detail-title-block">' +
+        '<h2 class="detail-title">' + esc(mainTitle) + '</h2>' +
+        (row._secondary ? '<div class="detail-subtitle">' + esc(row._secondary) + '</div>' : '') +
+        '<div class="detail-badges-top">' + topBadges + '</div>' +
+      '</div>'
+    );
+
+    // 2. KV Grid (plain text for Struct/DAT/Group — zero accidental screen jumps; includes 초기값)
+    var kv = [];
+    if (row._addr !== null) {
+      var epdInfo = toEpd(row._addr);
+      var epdDisplay = 'EPD ' + epdInfo.epd + (epdInfo.rem ? ' (+' + epdInfo.rem + 'B)' : '');
+      kv.push(
+        '<div class="kv-card">' +
+          '<div class="kv-label">주소</div>' +
+          '<div class="kv-val mono">' +
+            '<span>' + esc(row._hex) + '</span>' +
+            '<button type="button" class="copy-mini" data-copy="' + esc(row._hex) + '">복사</button>' +
+          '</div>' +
+        '</div>'
+      );
+      kv.push(
+        '<div class="kv-card">' +
+          '<div class="kv-label">EPD</div>' +
+          '<div class="kv-val mono">' +
+            '<span>' + esc(epdDisplay) + '</span>' +
+            '<button type="button" class="copy-mini" data-copy="' + esc(String(epdInfo.epd)) + '">복사</button>' +
+          '</div>' +
+        '</div>'
+      );
+    } else {
+      kv.push(
+        '<div class="kv-card kv-wide">' +
+          '<div class="kv-label">주소</div>' +
+          '<div class="kv-val muted">주소 없음</div>' +
+        '</div>'
+      );
+    }
+
+    var sizeStr = fmtSizeDetailed(row);
+    var hasInit = Boolean(row.init);
+    var pairSizeAndInit = Boolean(hasInit && sizeStr.length <= 18);
+    var pairSizeAndGroup = Boolean(!hasInit && row.g && !row.sg && !row.dat && sizeStr.length <= 16);
+
+    kv.push(
+      '<div class="kv-card' + ((pairSizeAndInit || pairSizeAndGroup) ? '' : ' kv-wide') + '">' +
+        '<div class="kv-label">' + ((pairSizeAndInit || pairSizeAndGroup) ? '크기' : '크기 · 배열 구조') + '</div>' +
+        '<div class="kv-val mono">' + esc(sizeStr) + '</div>' +
+      '</div>'
+    );
+
+    if (hasInit) {
+      kv.push(
+        '<div class="kv-card' + (pairSizeAndInit ? '' : ' kv-wide') + '">' +
+          '<div class="kv-label">초기값</div>' +
+          '<div class="kv-val mono">' +
+            '<span>' + esc(row.init) + '</span>' +
+            '<button type="button" class="copy-mini" data-copy="' + esc(row.init) + '">복사</button>' +
+          '</div>' +
+        '</div>'
+      );
+    }
+
+    if (row.sg) {
+      var offStr = row._offset !== null ? ' ' + fmtOffset(row._offset) : '';
+      var natDiff = (row._nativeOffset !== null && row._nativeOffset !== row._offset)
+        ? ' <span class="muted">(엔진 실제 ' + esc(fmtOffset(row._nativeOffset)) + ')</span>'
+        : '';
+      var pairStructAndGroup = Boolean(row.g && !row.dat && !natDiff);
+      kv.push(
+        '<div class="kv-card' + (pairStructAndGroup ? '' : ' kv-wide') + '">' +
+          '<div class="kv-label">구조체 · 오프셋</div>' +
+          '<div class="kv-val mono">' +
+            '<span>' + esc(row.sg + offStr) + natDiff + '</span>' +
+          '</div>' +
+        '</div>'
+      );
+      if (pairStructAndGroup) {
+        kv.push(
+          '<div class="kv-card">' +
+            '<div class="kv-label">분류</div>' +
+            '<div class="kv-val">' +
+              '<span>' + esc(row._groupName || row.g) + '</span>' +
+            '</div>' +
+          '</div>'
+        );
+      }
+    }
+
+    if (row.dat) {
+      var dMeta = state.datMap.get(row.dat);
+      var pairDatAndGroup = Boolean(row.g);
+      kv.push(
+        '<div class="kv-card' + (pairDatAndGroup ? '' : ' kv-wide') + '">' +
+          '<div class="kv-label">DAT 표</div>' +
+          '<div class="kv-val">' +
+            '<span><span class="mono">' + esc(row.dat) + '</span>' +
+            (!pairDatAndGroup && dMeta && dMeta.ko ? ' <span class="muted">(' + esc(dMeta.ko) + ')</span>' : '') + '</span>' +
+          '</div>' +
+        '</div>'
+      );
+      if (pairDatAndGroup) {
+        kv.push(
+          '<div class="kv-card">' +
+            '<div class="kv-label">분류</div>' +
+            '<div class="kv-val">' +
+              '<span>' + esc(row._groupName || row.g) + '</span>' +
+            '</div>' +
+          '</div>'
+        );
+      }
+    }
+
+    if (row.g && !row.dat && !(row.sg && !(row._nativeOffset !== null && row._nativeOffset !== row._offset))) {
+      kv.push(
+        '<div class="kv-card' + (pairSizeAndGroup ? '' : ' kv-wide') + '">' +
+          '<div class="kv-label">분류</div>' +
+          '<div class="kv-val">' +
+            '<span>' + esc(row._groupName || row.g) + '</span>' +
+          '</div>' +
+        '</div>'
+      );
+    }
+
+    html.push('<div class="detail-kv-grid">' + kv.join('') + '</div>');
+
+    // 2a. High-visibility Warning Callout (bug / align)
+    if (row.warn) {
+      html.push(renderWarnCallout(row.warn));
+    }
+
+    // 2b. RW* Condition Guidance / CUnit Union Mapping Modal Button (no boilerplate callouts)
+    var accTrim = (row.accessNote || '').trim();
+    var noteTrim = (row.note || '').trim();
+    var showAccessNote = Boolean(accTrim);
+    if (showAccessNote && row.warn) {
+      if (row.warn.msg && accTrim === row.warn.msg.trim()) {
+        showAccessNote = false;
+      }
+    }
+
+    if (row.unionGuard) {
+      html.push(
+        '<div class="union-action-row">' +
+          '<button type="button" class="union-open-btn" data-open-union-modal="' + esc(row.id) + '">유닛 종류별 매핑표 보기</button>' +
+        '</div>'
+      );
+    } else if (showAccessNote) {
+      html.push('<div class="callout-box">' + esc(accTrim) + '</div>');
+    }
+
+    // 2c. Pointer Card (Preview Modal — zero screen exit!)
+    if (row.ptr) {
+      var ptr = row.ptr;
+      var pKindLabel = PTR_KIND_LABEL[ptr.kind] || ptr.kind || '포인터';
+      var targetHtml = '';
+      if (ptr.target && state.structMap.has(ptr.target)) {
+        targetHtml =
+          '<button type="button" class="ptr-preview-btn" data-preview-struct="' + esc(ptr.target) + '">' +
+            esc(ptr.target) + ' 구조체 미리보기' +
+          '</button>';
+      } else if (ptr.target) {
+        targetHtml = '<span class="mono" style="font-weight:600">' + esc(ptr.target) + '</span>';
+      }
+
+      var ptrBody =
+        '<div class="kv-val">' +
+          '<span style="display:inline-flex;align-items:center;gap:6px;">' +
+            renderPtrPill(ptr) +
+            '<span>' + esc(pKindLabel) + '</span>' +
+          '</span>' +
+          targetHtml +
+        '</div>';
+
+      if (ptr.dyn) {
+        ptrBody += '<div class="ptr-warn-box">실행마다 주소 변동 — 상수 주소 비교 금지</div>';
+      }
+
+      html.push(
+        '<div class="detail-section">' +
+          '<div class="detail-sec-title">포인터</div>' +
+          '<div class="kv-card">' + ptrBody + '</div>' +
+        '</div>'
+      );
+    }
+
+    var hasDetail = Boolean(row.detail);
+    var hasDetailTable = Boolean(hasDetail && row.detail.table && Array.isArray(row.detail.table.rows) && row.detail.table.rows.length > 0);
+    var showNoteSection = !hasDetail && Boolean(noteTrim) && !(showAccessNote && accTrim === noteTrim);
+
+    // 3a. Rich Detail Master Content (Public & Full Editions)
+    if (hasDetail) {
+      var det = row.detail;
+
+      if (det.summary) {
+        html.push(
+          '<div class="detail-section">' +
+            '<div class="detail-sec-title">요약</div>' +
+            '<p class="detail-summary">' + esc(det.summary) + '</p>' +
+          '</div>'
+        );
+      }
+
+      var behHtml = renderBulletList(det.behavior);
+      if (behHtml) {
+        html.push(
+          '<div class="detail-section">' +
+            '<div class="detail-sec-title">동작</div>' +
+            behHtml +
+          '</div>'
+        );
+      }
+
+      if (hasDetailTable) {
+        var dt = det.table;
+        var keyLbl = dt.keyLabel || 'Value';
+        var dtRowsHtml = '';
+        for (var dti = 0; dti < dt.rows.length; dti++) {
+          var trArr = dt.rows[dti];
+          if (!Array.isArray(trArr)) continue;
+          dtRowsHtml +=
+            '<tr>' +
+              '<td class="dt-key mono">' + esc(trArr[0] !== undefined ? trArr[0] : '') + '</td>' +
+              '<td class="dt-name">' + esc(trArr[1] !== undefined ? trArr[1] : '') + '</td>' +
+              (/·\S/.test(String(trArr[2] || ''))
+                ? '<td class="dt-desc" data-tr-whole="text" data-ko="' + esc(String(trArr[2])) + '">' + wbrDots(String(trArr[2])) + '</td>'
+                : '<td class="dt-desc">' + esc(trArr[2] !== undefined ? trArr[2] : '') + '</td>') +
+            '</tr>';
+        }
+        if (dtRowsHtml) {
+          html.push(
+            '<div class="detail-section">' +
+              '<div class="detail-sec-title">' +
+                '<span>' + (dt.kind === 'bits' ? '비트 · 플래그 표' : '값 표') + '</span>' +
+                '<button type="button" class="sec-expand-btn" data-expand-table="' + esc(row.id) + '">⤢ 크게 보기</button>' +
+              '</div>' +
+              '<div class="detail-table-wrap">' +
+                '<table class="detail-table">' +
+                  '<thead><tr><th>' + esc(keyLbl) + '</th><th>이름</th><th>설명</th></tr></thead>' +
+                  '<tbody>' + dtRowsHtml + '</tbody>' +
+                '</table>' +
+              '</div>' +
+            '</div>'
+          );
+        }
+      }
+
+      var cavHtml = renderBulletList(det.caveats);
+      if (cavHtml) {
+        html.push(
+          '<div class="detail-section">' +
+            '<div class="detail-caveats">' +
+              '<div class="detail-caveats-title">주의</div>' +
+              cavHtml +
+            '</div>' +
+          '</div>'
+        );
+      }
+
+      var usesHtml = renderBulletList(det.uses, 'detail-uses');
+      if (usesHtml) {
+        html.push(
+          '<div class="detail-section">' +
+            '<div class="detail-sec-title">실전 활용</div>' +
+            usesHtml +
+          '</div>'
+        );
+      }
+
+      if (Array.isArray(det.related) && det.related.length > 0) {
+        var relItems = [];
+        for (var ri = 0; ri < det.related.length; ri++) {
+          var pair = det.related[ri];
+          if (!Array.isArray(pair) || !pair[0]) continue;
+          var tid = String(pair[0]);
+          var tDesc = pair[1] ? String(pair[1]) : '';
+          var tRow = state.rowById.get(tid);
+          if (!tRow) continue;
+          var tAddr = tRow._hex || (tRow._offset !== null ? fmtOffset(tRow._offset) : tid);
+          if (tRow.sg && tRow._offset !== null) tAddr = tRow.sg + fmtOffset(tRow._offset);
+          var tName = tRow._primary || ('(' + (KIND_SHORT[tRow.k] || tid) + ')');
+          relItems.push(
+            '<button type="button" class="related-item" data-open-related="' + esc(tid) + '">' +
+              '<div class="related-head">' +
+                '<span class="related-addr mono">' + esc(tAddr) + '</span>' +
+                '<span class="related-name">' + esc(tName) + '</span>' +
+                (tRow._secondary ? '<span class="related-ko">' + esc(tRow._secondary) + '</span>' : '') +
+              '</div>' +
+              (tDesc ? '<div class="related-desc">' + esc(tDesc) + '</div>' : '') +
+            '</button>'
+          );
+        }
+        if (relItems.length > 0) {
+          html.push(
+            '<div class="detail-section">' +
+              '<div class="detail-sec-title">연관 주소 (' + relItems.length + ')</div>' +
+              '<div class="related-list">' + relItems.join('') + '</div>' +
+            '</div>'
+          );
+        }
+      }
+    }
+
+    // 3b. Live SC:R Test Results (Full edition only)
+    if (state.isFull && row.probe) {
+      var pr = row.probe;
+      var pm = probeMetaFor(pr, row.perm) || { label: pr.cls || '실기 테스트', cls: 'probe-ro' };
+      var cardMod = pr.cls === 'crash-write' ? ' probe-card-danger' : (pr.cls === 'quirk-clear' ? ' probe-card-quirk' : '');
+      var prHtml = '<div class="probe-verdict-row">' +
+        '<span class="probe-badge ' + esc(pm.cls) + '">' + esc(pm.label) + '</span>' +
+        (pr.span ? '<span class="probe-badge probe-span">전 구간 확인</span>' : '') +
+        (pr.dyn ? '<span class="probe-badge probe-dyn">관측 중 값 변동</span>' : '') +
+      '</div>';
+
+      if (pr.init) {
+        prHtml +=
+          '<div class="probe-init-row">' +
+            '<span class="muted">초기값</span>' +
+            '<span class="mono" style="display:inline-flex;align-items:center;gap:6px;">' +
+              '<strong>' + esc(pr.init) + '</strong>' +
+              '<button type="button" class="copy-mini" data-copy="' + esc(pr.init) + '">복사</button>' +
+            '</span>' +
+          '</div>';
+      }
+      if (pr.note) {
+        prHtml += '<p class="probe-note">' + esc(pr.note) + '</p>';
+      }
+
+      html.push(
+        '<div class="detail-section">' +
+          '<div class="detail-sec-title">SC:R 실기 테스트 결과</div>' +
+          '<div class="probe-card' + cardMod + '">' + prHtml + '</div>' +
+        '</div>'
+      );
+    }
+
+    // 4. The button modal (sets · functions) and the unit-info function modal open from their row details
+    if (row.id === FN_KIND_ROW.button) {
+      if (state.buttonSets.length > 0) {
+        html.push(
+          '<div class="detail-section detail-actions">' +
+            '<button type="button" class="compact-btn" id="detail-open-btnsets">버튼셋 ' + state.buttonSets.length + '</button>' +
+          '</div>'
+        );
+      }
+    }
+
+    if (row.a === '581d76' || row.a === '581dd6' || row.a === '58f442') {
+      html.push('<div class="detail-section detail-actions">' + clrLink('eud:0x' + row.a.toUpperCase(), 'compact-btn') + '</div>');
+    }
+    if (row.a === '596a18') {  // v3.25: the key table window, where the player color rows have theirs
+      html.push('<div class="detail-section detail-actions">' + keysLink('eud:0x596A18', 'compact-btn') + '</div>');
+    }
+    // v3.24: the DAT column at this address; the two order ID fields open the orders.dat list
+    var datTo = row.dat ? datColLinks().toCol.get(row.id) : null;
+    if (datTo) {
+      html.push('<div class="detail-section detail-actions"><button type="button" class="compact-btn" data-goto-dat="' + esc(datTo.t + ':' + datTo.col) + '">DAT에서 보기 ›</button></div>');
+    }
+    if (row.sg === 'CUnit' && (row._offset === 0x4D || row._offset === 0xA6)) {
+      html.push('<div class="detail-section detail-actions"><button type="button" class="compact-btn" data-goto-dat="orders:">orders.dat 오더 목록 ›</button></div>');
+    }
+    if (row.a && topicLinks('eud:0x' + row.a.toUpperCase())) {
+      html.push('<div class="detail-section detail-actions">' + topicLinks('eud:0x' + row.a.toUpperCase()) + '</div>');
+    }
+    if (row.id === FN_KIND_ROW.unitinfo && state.unitInfoFns.length > 0) {
+      html.push(
+        '<div class="detail-section detail-actions">' +
+          '<button type="button" class="compact-btn" data-open-uinfo-modal="1">유닛 정보 함수 ' + state.unitInfoFns.length + '</button>' +
+        '</div>'
+      );
+    }
+
+    // 5. Union aliases
+    if (row.aka.length > 0) {
+      var akaItems = '';
+      for (var ai = 0; ai < row.aka.length; ai++) akaItems += '<li class="aka-item">' + esc(row.aka[ai]) + '</li>';
+      html.push(
+        '<div class="detail-section">' +
+          '<div class="detail-sec-title">공용체 · 별칭 (' + row.aka.length + ')</div>' +
+          '<ul class="aka-list">' + akaItems + '</ul>' +
+        '</div>'
+      );
+    }
+
+    // 6. Concise Human-Readable Note (deduplicated against accessNote & detail)
+    if (showNoteSection) {
+      html.push(
+        '<div class="detail-section">' +
+          '<div class="detail-sec-title">설명</div>' +
+          '<p class="note-text">' + esc(noteTrim) + '</p>' +
+        '</div>'
+      );
+    }
+
+    // 7. Structured values table (only when detail.table is absent)
+    if (!hasDetailTable && row.vals.length > 0) {
+      var valRows = '';
+      for (var vi = 0; vi < row.vals.length; vi++) {
+        var entry = row.vals[vi];
+        var vKey = '';
+        var vDesc = '';
+        if (Array.isArray(entry)) {
+          vKey = entry[0] !== undefined ? String(entry[0]) : '';
+          vDesc = entry[1] !== undefined ? String(entry[1]) : '';
+        } else if (entry && typeof entry === 'object') {
+          vKey = entry.value !== undefined ? String(entry.value) : (entry.val !== undefined ? String(entry.val) : '');
+          vDesc = entry.desc || entry.label || entry.meaning || '';
+        }
+        valRows += '<tr><td>' + esc(vKey) + '</td><td>' + esc(vDesc) + '</td></tr>';
+      }
+      html.push(
+        '<div class="detail-section">' +
+          '<div class="detail-sec-title">값 목록</div>' +
+          '<table class="vals-table"><thead><tr><th>값</th><th>의미</th></tr></thead><tbody>' + valRows + '</tbody></table>' +
+        '</div>'
+      );
+    }
+
+    // 8. Legacy EUDDB info (only when row.detail is absent)
+    if (!hasDetail && row.info) {
+      html.push(
+        '<div class="detail-section">' +
+          '<div class="detail-sec-title">' +
+            '<span>EUDDB 원문 설명</span>' +
+            (state.isFull && row.euddbType ? '<span class="muted">' + esc(row.euddbType) + '</span>' : '') +
+          '</div>' +
+          '<pre class="info-pre">' + esc(row.info) + '</pre>' +
+        '</div>'
+      );
+    }
+
+    // 9. Full-Edition-Only Collapsible Engine Analysis & Internal Sections
+    if (state.isFull && row.tech) {
+      html.push(
+        '<div class="detail-section">' +
+          '<details class="tech-details">' +
+            '<summary class="tech-summary">엔진 분석 근거 (고급)</summary>' +
+            '<p class="tech-text">' + esc(row.tech) + '</p>' +
+          '</details>' +
+        '</div>'
+      );
+    }
+
+    if (state.isFull && row.internal) {
+      var intl = row.internal;
+
+      if (Array.isArray(intl.scr_notes) && intl.scr_notes.length > 0) {
+        var scrNotesHtml = renderBulletList(intl.scr_notes);
+        if (scrNotesHtml) {
+          html.push(
+            '<div class="detail-section">' +
+              '<details class="internal-details">' +
+                '<summary class="internal-summary">SC:R 확인 동작 (특수) <span class="internal-cnt mono">(' + intl.scr_notes.length + '건)</span></summary>' +
+                '<div class="internal-body">' + scrNotesHtml + '</div>' +
+              '</details>' +
+            '</div>'
+          );
+        }
+      }
+
+      // v3.20 engine answers (internal.answered): question, answer, a tag from klass / state, the fix when there is one
+      if (Array.isArray(intl.answered) && intl.answered.length > 0) {
+        var ansCards = intl.answered.map(function (a) {
+          var tag = a.state === 'na' ? '해당 없음' : a.klass === '코드' ? '코드' : a.klass === '실기' ? '실기' : '코드 · 실기';
+          var ids = Array.isArray(a.src_ids) ? a.src_ids.filter(Boolean).join(', ') : '';
+          return '<div class="unv-item">' +
+            '<div class="unv-meta"><span class="unv-vtype">' + esc(tag) + '</span>' +
+              (ids ? '<span class="unv-srcs mono">' + esc(ids) + '</span>' : '') + '</div>' +
+            '<div class="unv-q">' + esc(a.q) + '</div>' +
+            '<div class="unv-a">' + esc(a.answer) + '</div>' +
+            (a.fix ? '<div class="unv-a">고친 점: ' + esc(a.fix) + '</div>' : '') +
+          '</div>';
+        });
+        html.push(
+          '<div class="detail-section">' +
+            '<details class="internal-details">' +
+              '<summary class="internal-summary">엔진 답 <span class="internal-cnt mono">(' + ansCards.length + '건)</span></summary>' +
+              '<div class="internal-body"><div class="unv-list">' + ansCards.join('') + '</div></div>' +
+            '</details>' +
+          '</div>'
+        );
+      }
+
+      if (Array.isArray(intl.unverified) && intl.unverified.length > 0) {
+        var unvCards = [];
+        for (var ui = 0; ui < intl.unverified.length; ui++) {
+          var u = intl.unverified[ui];
+          if (!u || typeof u !== 'object') continue;
+          var srcIds = Array.isArray(u.src_ids) ? u.src_ids.filter(Boolean).join(', ') : '';
+          unvCards.push(
+            '<div class="unv-item">' +
+              '<div class="unv-meta">' +
+                (u.vtype ? '<span class="unv-vtype">' + esc(u.vtype) + '</span>' : '') +
+                (srcIds ? '<span class="unv-srcs mono">' + esc(srcIds) + '</span>' : '') +
+              '</div>' +
+              (u.q ? '<div class="unv-q">' + esc(u.q) + '</div>' : '') +
+              (u.how ? '<div class="unv-a">잴 것: ' + esc(u.how) + '</div>' : '') +
+            '</div>'
+          );
+        }
+        if (unvCards.length > 0) {
+          html.push(
+            '<div class="detail-section">' +
+              '<details class="internal-details">' +
+                '<summary class="internal-summary">실측 대기 <span class="internal-cnt mono">(' + unvCards.length + '건)</span></summary>' +
+                '<div class="internal-body"><div class="unv-list">' + unvCards.join('') + '</div></div>' +
+              '</details>' +
+            '</div>'
+          );
+        }
+      }
+
+      if (Array.isArray(intl.sources) && intl.sources.length > 0) {
+        html.push(
+          '<div class="detail-section">' +
+            '<details class="internal-details" data-lazy-sources="' + esc(row.id) + '">' +
+              '<summary class="internal-summary">' +
+                '<span class="internal-summary-row">' +
+                  '<span>근거 출처 <span class="internal-cnt mono">(' + intl.sources.length.toLocaleString() + '건)</span></span>' +
+                  '<button type="button" class="sec-expand-btn" data-expand-sources="' + esc(row.id) + '">⤢ 크게 보기</button>' +
+                '</span>' +
+              '</summary>' +
+              '<div class="internal-body internal-sources-body"></div>' +
+            '</details>' +
+          '</div>'
+        );
+      }
+    }
+
+    // 10. Compact metadata footer (Full edition only)
+    if (state.isFull && (row.scrlang || row.maps > 0)) {
+      var metaParts = [];
+      if (row.scrlang) {
+        metaParts.push(
+          '<span>scrlang: <button type="button" class="copy-inline" data-copy="' + esc(row.scrlang) + '" title="심볼 복사">' + esc(row.scrlang) + '</button></span>'
+        );
+      }
+      if (row.maps > 0) {
+        metaParts.push('<span class="mono">실제 맵 ' + row.maps.toLocaleString() + '개 사용</span>');
+      }
+      html.push('<div class="detail-footer-meta">' + metaParts.join('') + '</div>');
+    }
+
+    els.detailBody.innerHTML = html.join('');
+    els.detailBody.scrollTop = 0;
+  }
+
+  /* Universal Lookup Modal (#common-modal) */
+  function openModal(opts) {
+    if (!els.commonModal || !els.commonModalDialog) return;
+    var o = opts || {};
+    els.commonModalDialog.classList.remove('u-modal-md', 'u-modal-lg', 'u-modal-xl', 'u-modal-tall', 'topic-modal', 'dl-modal', 'gs-modal', 'keys-modal');
+    els.commonModalDialog.removeAttribute('data-tr-sec');
+    els.commonModalTitle.removeAttribute('data-tr-sec');
+    els.commonModalBack.removeAttribute('data-tr-sec');
+    if (o.size === 'md' || o.size === 'lg' || o.size === 'xl') {
+      els.commonModalDialog.classList.add('u-modal-' + o.size);
+    } else {
+      els.commonModalDialog.classList.add('u-modal-lg');
+    }
+    // tall: fixed height so screens stepped inside one modal do not jump in size
+    if (o.tall) els.commonModalDialog.classList.add('u-modal-tall');
+
+    // Optional one-step back line above the title ('‹ 묶음'); onBack runs on click
+    if (els.commonModalBack) {
+      els.commonModalBack.textContent = o.back ? '‹ ' + o.back : '';
+      els.commonModalBack.hidden = !o.back;
+    }
+    state.commonModalOnBack = (o.back && typeof o.onBack === 'function') ? o.onBack : null;
+    if (!state.modalSteps) state.modalSteps = [];
+    if (state.commonModalOnBack && !els.commonModal.hidden && !state.modalBackNav) {
+      state.modalSteps.push(state.commonModalOnBack);
+      try { history.pushState({ eudOverlay: 'common', depth: state.overlayStack.length, modalStep: state.modalSteps.length }, '', window.location.href); } catch (e) {}
+    }
+    els.commonModalTitle.textContent = o.title || '';
+    els.commonModalBadge.innerHTML = o.badge || '';
+    els.commonModalMeta.textContent = o.meta || '';
+    if (o.subtitleHtml) {
+      els.commonModalSubtitle.innerHTML = o.subtitleHtml;
+      els.commonModalSubtitle.hidden = false;
+    } else if (o.subtitle) {
+      els.commonModalSubtitle.textContent = o.subtitle;
+      els.commonModalSubtitle.hidden = false;
+    } else {
+      els.commonModalSubtitle.textContent = '';
+      els.commonModalSubtitle.hidden = true;
+    }
+
+    if (o.toolbar) {
+      els.commonModalToolbar.innerHTML = o.toolbar;
+      els.commonModalToolbar.hidden = false;
+    } else {
+      els.commonModalToolbar.innerHTML = '';
+      els.commonModalToolbar.hidden = true;
+    }
+
+    els.commonModalBody.innerHTML = o.body || '';
+    els.commonModalBody.scrollTop = 0;
+
+    if (o.footer) {
+      els.commonModalFooter.innerHTML = o.footer;
+      els.commonModalFooter.hidden = false;
+    } else {
+      els.commonModalFooter.innerHTML = '';
+      els.commonModalFooter.hidden = true;
+    }
+
+    state.commonModalOnClose = typeof o.onClose === 'function' ? o.onClose : null;
+    els.commonModal.hidden = false;
+    pushOverlayEntry('common', o.opener || document.activeElement, null);
+    syncLayoutClasses();
+    if (typeof o.onMount === 'function') {
+      o.onMount(els.commonModalToolbar, els.commonModalBody);
+    }
+    var searchInput = els.commonModalToolbar.querySelector('input[type="search"]');
+    if (searchInput && !isMobileLayout()) searchInput.focus();
+    else if (els.commonModalClose) els.commonModalClose.focus();
+  }
+
+  function closeCommonModal() {
+    requestCloseOverlay('common');
+  }
+
+  function openUnionModal(row, opener) {
+    var activeOff = row && row._offset !== null ? row._offset : -1;
+    var activeId = row ? row.id : '';
+    var groupChipsHtml = '';
+    for (var gi = 0; gi < CUNIT_UNION_GROUPS.length; gi++) {
+      var grp = CUNIT_UNION_GROUPS[gi];
+      groupChipsHtml +=
+        '<button type="button" class="u-modal-chip' + (grp.id === 'all' ? ' active' : '') + '" data-union-grp="' + esc(grp.id) + '">' +
+          esc(grp.label) +
+        '</button>';
+    }
+
+    var toolbarHtml =
+      '<input type="search" class="u-modal-search" id="u-union-search" placeholder="필터" aria-label="필터">' +
+      '<div class="u-modal-chips" id="u-union-chips">' + groupChipsHtml + '</div>';
+
+    var activeGroup = 'all';
+    var activeQuery = '';
+
+    function renderUnionBody(bodyEl) {
+      var q = activeQuery.trim().toLowerCase();
+      var visibleCols = activeGroup === 'all'
+        ? CUNIT_UNION_GROUPS.slice(1)
+        : CUNIT_UNION_GROUPS.filter(function (g) { return g.id === activeGroup; });
+
+      var filtered = [];
+      for (var i = 0; i < CUNIT_UNION_ROWS.length; i++) {
+        var ur = CUNIT_UNION_ROWS[i];
+        var anyVal = false;
+        var searchHay = fmtOffset(ur.off).toLowerCase() + ' ' + ur.sizeLabel.toLowerCase();
+        for (var ci = 0; ci < visibleCols.length; ci++) {
+          var v = ur.cols[visibleCols[ci].id] || '';
+          if (v) anyVal = true;
+          searchHay += ' ' + v.toLowerCase();
+        }
+        if (activeGroup !== 'all' && !anyVal) continue;
+        if (q && searchHay.indexOf(q) === -1) continue;
+        filtered.push(ur);
+      }
+
+      if (filtered.length === 0) {
+        bodyEl.innerHTML = '<div class="u-modal-empty">일치하는 공용체 항목 없음</div>';
+        return;
+      }
+
+      var ths = '<th>오프셋</th>';
+      for (var h = 0; h < visibleCols.length; h++) {
+        ths += '<th>' + esc(visibleCols[h].label) + '</th>';
+      }
+
+      var trs = '';
+      var cards = '';
+      for (var r = 0; r < filtered.length; r++) {
+        var item = filtered[r];
+        var isCur = (activeId && item.rowIds.indexOf(activeId) !== -1) ||
+          (activeOff >= item.off && activeOff < item.end);
+        var activeCls = isCur ? ' u-row-active' : '';
+
+        var tds = '<td><span class="u-union-off">' + esc(fmtOffset(item.off)) + '</span><span class="u-union-sz">' + esc(item.sizeLabel) + '</span></td>';
+        var cardRows = '';
+        for (var c = 0; c < visibleCols.length; c++) {
+          var colDef = visibleCols[c];
+          var val = item.cols[colDef.id] || '';
+          if (!val) {
+            tds += '<td class="u-union-cell-empty">-</td>';
+          } else if (val.indexOf('↳') === 0) {
+            tds += '<td class="u-union-cont">' + esc(val) + '</td>';
+            cardRows += '<div class="u-union-card-grp">' + esc(colDef.label) + '</div><div class="u-union-card-val u-union-cont">' + esc(val) + '</div>';
+          } else {
+            tds += '<td>' + esc(val) + '</td>';
+            cardRows += '<div class="u-union-card-grp">' + esc(colDef.label) + '</div><div class="u-union-card-val">' + esc(val) + '</div>';
+          }
+        }
+        trs += '<tr class="' + activeCls.trim() + '"' + (isCur ? ' data-union-active="1"' : '') + '>' + tds + '</tr>';
+        cards +=
+          '<div class="u-union-card' + activeCls + '"' + (isCur ? ' data-union-active="1"' : '') + '>' +
+            '<div class="u-union-card-head">' +
+              '<span class="u-union-off">' + esc(fmtOffset(item.off)) + '</span>' +
+              '<span class="u-union-sz">' + esc(item.sizeLabel) + '</span>' +
+            '</div>' +
+            '<div class="u-union-card-grid">' + cardRows + '</div>' +
+          '</div>';
+      }
+
+      bodyEl.innerHTML =
+        '<div class="u-union-table-wrap">' +
+          '<table class="u-table u-union-table"><thead><tr>' + ths + '</tr></thead><tbody>' + trs + '</tbody></table>' +
+        '</div>' +
+        '<div class="u-union-cards">' + cards + '</div>';
+    }
+
+    openModal({
+      title: 'CUnit 공용체 (+0xC0 ~ +0xDB)',
+      badge: renderPermBadge('RW*'),
+      meta: '28B',
+      toolbar: toolbarHtml,
+      body: '',
+      footer: null,
+      size: 'xl',
+      opener: opener,
+      onMount: function (tb, bd) {
+        renderUnionBody(bd);
+        var actEl = bd.querySelector(window.innerWidth <= 720 ? '.u-union-card[data-union-active="1"]' : 'tr[data-union-active="1"]');
+        if (actEl && actEl.scrollIntoView) {
+          requestAnimationFrame(function () {
+            actEl.scrollIntoView({ block: 'center' });
+          });
+        }
+        var sInp = tb.querySelector('#u-union-search');
+        if (sInp) {
+          sInp.addEventListener('input', function () {
+            activeQuery = sInp.value;
+            renderUnionBody(bd);
+          });
+        }
+        tb.addEventListener('click', function (e) {
+          var chip = e.target.closest('[data-union-grp]');
+          if (!chip) return;
+          activeGroup = chip.getAttribute('data-union-grp') || 'all';
+          var allChips = tb.querySelectorAll('[data-union-grp]');
+          for (var ci = 0; ci < allChips.length; ci++) {
+            allChips[ci].classList.toggle('active', allChips[ci] === chip);
+          }
+          renderUnionBody(bd);
+        });
+      }
+    });
+  }
+
+  function openStructPreviewModal(structId, opener) {
+    var st = state.structMap.get(structId);
+    if (!st) return;
+
+    var fields = [];
+    for (var i = 0; i < state.rows.length; i++) {
+      if (state.rows[i].sg === st.id) fields.push(state.rows[i]);
+    }
+    fields.sort(function (a, b) {
+      var ao = a._offset !== null ? a._offset : Number.MAX_SAFE_INTEGER;
+      var bo = b._offset !== null ? b._offset : Number.MAX_SAFE_INTEGER;
+      return ao !== bo ? ao - bo : a._idx - b._idx;
+    });
+
+    // Uniform perm badge if all non-N/A fields share one code (e.g. CImage -> [VAR])
+    var permSet = new Set();
+    for (var pi = 0; pi < fields.length; pi++) {
+      if (fields[pi].perm && fields[pi].perm !== 'N/A') permSet.add(fields[pi].perm);
+    }
+    var badgeHtml = permSet.size === 1 ? renderPermBadge(Array.from(permSet)[0]) : '';
+
+    var metaParts = [];
+    if (st._base !== null) metaParts.push(fmtHex(st._base));
+    if (st.stride) metaParts.push(st.stride.toLocaleString() + 'B × ' + (st.items || 1).toLocaleString());
+
+    var toolbarHtml =
+      '<input type="search" class="u-modal-search" id="u-struct-search" placeholder="필터" aria-label="필터">' +
+      '<span class="u-modal-count mono" id="u-struct-count">' + fields.length.toLocaleString() + '개 필드</span>';
+
+    function renderStructBody(tb, bd, qStr) {
+      var q = (qStr || '').trim().toLowerCase();
+      var trs = '';
+      var matched = 0;
+      for (var j = 0; j < fields.length; j++) {
+        var r = fields[j];
+        var offTxt = r._offset !== null ? fmtOffset(r._offset) : '-';
+        var sumTxt = (r.detail && r.detail.summary) ? r.detail.summary : (r.note || r.accessNote || '');
+        if (q) {
+          var hay = (offTxt + ' ' + r._primary + ' ' + r._secondary + ' ' + r.perm + ' ' + sumTxt).toLowerCase();
+          if (hay.indexOf(q) === -1) continue;
+        }
+        matched++;
+        var shortSum = sumTxt.length > 90 ? (sumTxt.slice(0, 88) + '…') : sumTxt;
+        trs +=
+          '<tr>' +
+            '<td class="u-struct-off">' + esc(offTxt) + '</td>' +
+            '<td class="u-struct-sz">' + esc(r.s + 'B') + '</td>' +
+            '<td><span class="u-struct-name">' + esc(r._primary || ('(' + (KIND_SHORT[r.k] || '이름 없음') + ')')) + '</span>' +
+              (r._secondary ? '<span class="u-struct-ko">' + esc(r._secondary) + '</span>' : '') + '</td>' +
+            '<td>' + renderPermBadge(r.perm) + '</td>' +
+            '<td class="u-struct-sum u-col-sum">' + esc(shortSum || '-') + '</td>' +
+          '</tr>';
+      }
+      var cntEl = tb.querySelector('#u-struct-count');
+      if (cntEl) cntEl.textContent = matched.toLocaleString() + '개 필드';
+      if (matched === 0) {
+        bd.innerHTML = '<div class="u-modal-empty">일치하는 필드 없음</div>';
+        return;
+      }
+      bd.innerHTML =
+        '<table class="u-table u-struct-table">' +
+          '<thead><tr><th>오프셋</th><th>크기</th><th>필드명</th><th>권한</th><th class="u-col-sum">요약</th></tr></thead>' +
+          '<tbody>' + trs + '</tbody>' +
+        '</table>';
+    }
+
+    openModal({
+      title: st.name || st.id,
+      badge: badgeHtml,
+      meta: metaParts.join(' · '),
+      subtitle: null,
+      toolbar: toolbarHtml,
+      body: '',
+      footer: null,
+      size: 'lg',
+      opener: opener,
+      onMount: function (tb, bd) {
+        renderStructBody(tb, bd, '');
+        var sInp = tb.querySelector('#u-struct-search');
+        if (sInp) {
+          sInp.addEventListener('input', function () {
+            renderStructBody(tb, bd, sInp.value);
+          });
+        }
+      }
+    });
+  }
+
+  function openTableExpandModal(row, opener) {
+    if (!row || !row.detail || !row.detail.table || !Array.isArray(row.detail.table.rows)) return;
+    var dt = row.detail.table;
+    var keyLbl = dt.keyLabel || 'Value';
+    var totalRows = dt.rows.length;
+    var metaAddr = row.sg && row._offset !== null ? (row.sg + fmtOffset(row._offset)) : (row._hex || '');
+    var subParts = [totalRows + '개 항목'];
+    if (row.accessNote) subParts.push(row.accessNote.trim());
+
+    var toolbarHtml =
+      '<input type="search" class="u-modal-search" id="u-tbl-search" placeholder="필터" aria-label="필터">' +
+      '<span class="u-modal-count mono" id="u-tbl-count">' + totalRows.toLocaleString() + '건</span>';
+
+    function renderTblBody(tb, bd, qStr) {
+      var q = (qStr || '').trim().toLowerCase();
+      var trs = '';
+      var matched = 0;
+      for (var i = 0; i < dt.rows.length; i++) {
+        var r = dt.rows[i];
+        if (!Array.isArray(r)) continue;
+        var kVal = r[0] !== undefined ? String(r[0]) : '';
+        var nVal = r[1] !== undefined ? String(r[1]) : '';
+        var dVal = r[2] !== undefined ? String(r[2]) : '';
+        if (q && (kVal + ' ' + nVal + ' ' + dVal).toLowerCase().indexOf(q) === -1) continue;
+        matched++;
+        trs +=
+          '<tr>' +
+            '<td class="dt-key mono">' + esc(kVal) + '</td>' +
+            '<td class="dt-name">' + esc(nVal) + '</td>' +
+            '<td class="dt-desc">' + esc(dVal) + '</td>' +
+          '</tr>';
+      }
+      var cntEl = tb.querySelector('#u-tbl-count');
+      if (cntEl) cntEl.textContent = matched.toLocaleString() + '건';
+      if (matched === 0) {
+        bd.innerHTML = '<div class="u-modal-empty">일치하는 항목 없음</div>';
+        return;
+      }
+      bd.innerHTML =
+        '<table class="u-table u-val-table">' +
+          '<thead><tr><th>' + esc(keyLbl) + '</th><th>이름</th><th>설명</th></tr></thead>' +
+          '<tbody>' + trs + '</tbody>' +
+        '</table>';
+    }
+
+    openModal({
+      title: row._primary || row.id,
+      badge: renderPermBadge(row.perm),
+      meta: metaAddr,
+      subtitle: subParts.join(' · '),
+      toolbar: toolbarHtml,
+      body: '',
+      footer: null,
+      size: 'lg',
+      opener: opener,
+      onMount: function (tb, bd) {
+        renderTblBody(tb, bd, '');
+        var sInp = tb.querySelector('#u-tbl-search');
+        if (sInp) {
+          sInp.addEventListener('input', function () {
+            renderTblBody(tb, bd, sInp.value);
+          });
+        }
+      }
+    });
+  }
+
+  function openSourcesExpandModal(row, opener) {
+    if (!state.isFull || !row || !row.internal || !Array.isArray(row.internal.sources)) return;
+    var sources = row.internal.sources;
+    var metaAddr = row.sg && row._offset !== null ? (row.sg + fmtOffset(row._offset)) : (row._hex || '');
+    var toolbarHtml =
+      '<input type="search" class="u-modal-search" id="u-src-search" placeholder="필터" aria-label="필터">' +
+      '<span class="u-modal-count mono" id="u-src-count">' + sources.length.toLocaleString() + '건</span>';
+
+    function renderSrcBody(tb, bd, qStr) {
+      var q = (qStr || '').trim().toLowerCase();
+      var list = !q ? sources : sources.filter(function (s) {
+        if (!s || typeof s !== 'object') return false;
+        var hay = [s.src_id, s.src_kind, s.judg, s.verify, s.summary, s.quote].join(' ').toLowerCase();
+        return hay.indexOf(q) !== -1;
+      });
+      var cntEl = tb.querySelector('#u-src-count');
+      if (cntEl) cntEl.textContent = list.length.toLocaleString() + '건';
+      if (list.length === 0) {
+        bd.innerHTML = '<div class="u-modal-empty">일치하는 출처 없음</div>';
+        return;
+      }
+      bd.innerHTML = '<div class="u-modal-sources">' + renderInternalSourcesHtml(list) + '</div>';
+    }
+
+    openModal({
+      title: (row._primary || row.id) + ' — 근거 출처',
+      badge: renderPermBadge(row.perm),
+      meta: metaAddr,
+      subtitle: sources.length.toLocaleString() + '건',
+      toolbar: toolbarHtml,
+      body: '',
+      footer: null,
+      size: 'lg',
+      opener: opener,
+      onMount: function (tb, bd) {
+        renderSrcBody(tb, bd, '');
+        var sInp = tb.querySelector('#u-src-search');
+        if (sInp) {
+          sInp.addEventListener('input', function () {
+            renderSrcBody(tb, bd, sInp.value);
+          });
+        }
+      }
+    });
+  }
+
+  /* Desktop Right Detail Panel Width Drag-Resize */
+  function clampDetailWidth(w) {
+    var maxW = Math.min(760, Math.floor(window.innerWidth * 0.55));
+    return Math.max(320, Math.min(maxW, Math.round(w)));
+  }
+
+  function applyDetailWidth(w, persist) {
+    var clamped = clampDetailWidth(w);
+    document.documentElement.style.setProperty('--detail-w', clamped + 'px');
+    if (persist) {
+      try { localStorage.setItem('eud-dict-detail-w', String(clamped)); } catch (e) {}
+    }
+  }
+
+  function initDetailResizer() {
+    if (!els.detailResizer) return;
+    var dragging = false;
+
+    els.detailResizer.addEventListener('pointerdown', function (e) {
+      if (isDetailOverlay() || e.button !== 0) return;
+      e.preventDefault();
+      dragging = true;
+      document.body.classList.add('detail-resizing');
+      if (els.detailResizer.setPointerCapture) {
+        try { els.detailResizer.setPointerCapture(e.pointerId); } catch (_) {}
+      }
+    });
+
+    els.detailResizer.addEventListener('pointermove', function (e) {
+      if (!dragging) return;
+      applyDetailWidth(window.innerWidth - e.clientX, false);
+    });
+
+    function endDrag(e) {
+      if (!dragging) return;
+      dragging = false;
+      document.body.classList.remove('detail-resizing');
+      var finalW = clampDetailWidth(window.innerWidth - e.clientX);
+      applyDetailWidth(finalW, true);
+      if (state.navType === 'struct' && state.viewMode === 'bytemap' && state.bmColsPref === 'auto') {
+        if (getByteMapCols() !== state.lastBmCols) renderByteMap();
+      }
+    }
+
+    els.detailResizer.addEventListener('pointerup', endDrag);
+    els.detailResizer.addEventListener('pointercancel', endDrag);
+
+    els.detailResizer.addEventListener('dblclick', function (e) {
+      if (isDetailOverlay()) return;
+      e.preventDefault();
+      applyDetailWidth(396, true);
+      if (state.navType === 'struct' && state.viewMode === 'bytemap' && state.bmColsPref === 'auto') {
+        if (getByteMapCols() !== state.lastBmCols) renderByteMap();
+      }
+    });
+  }
+
+  /* Navigation & Hash Sync */
+  function setNav(type, id, opts) {
+    var options = opts || {};
+    var prevNavType = state.navType;
+    var noExtras = hasOnlyNoExtraFilters();
+
+    state.navType = type;
+    state.navId = id || '';
+    state.mobileCtxOpen = false;
+    if (type !== 'struct') {
+      state.viewMode = 'table';
+    } else {
+      var navSt = state.structMap.get(id);
+      if (navSt && navSt.noByteMap) {
+        state.viewMode = 'table';
+      } else if (options.viewMode) {
+        state.viewMode = options.viewMode;
+      }
+    }
+
+    // Clean automatic scope transition ONLY when current filter is scope-default
+    state.autoExpandedCatsForStorage = false;
+    if (type !== 'all') {
+      if (noExtras && state.cats.size === 1 && state.cats.has('game')) {
+        state.cats = new Set();
+      }
+    } else if (prevNavType !== 'all' && noExtras && state.cats.size === 0) {
+      state.cats = new Set(['game']);
+    }
+
+    closeOverlayDirect('sidebar', false);
+    renderSidebar();
+    recomputeAndRender();
+    if (!options.preserveScroll) {
+      state.savedScrollY = 0;
+      if (!state.scrollLocked) window.scrollTo(0, 0);
+    }
+
+    if (options.updateHash !== false) {
+      setUrlHash(getNavHash());
+    }
+  }
+
+  function applyHashFromLocation() {
+    var raw = decodeURIComponent((window.location.hash || '').replace(/^#/, '')).trim();
+    var hashSec = getSection(raw);
+    if (hashSec && hashSec.id !== 'dict') {
+      if (state.section !== hashSec.id) setSection(hashSec.id, { updateHash: false });
+      return;
+    }
+    if (state.section !== 'dict') setSection('dict', { updateHash: false });
+    if (!raw) {
+      closeOverlayDirect('detail', false);
+      if (state.navType !== 'all') setNav('all', '', { updateHash: false });
+      return;
+    }
+
+    if (raw.indexOf('g-') === 0) {
+      var gId = raw.slice(2);
+      if (state.groupMap.has(gId)) {
+        closeOverlayDirect('detail', false);
+        setNav('group', gId, { updateHash: false });
+      }
+      return;
+    }
+
+    if (raw.indexOf('d-') === 0) {
+      var dId = raw.slice(2);
+      if (state.datMap.has(dId)) {
+        closeOverlayDirect('detail', false);
+        setNav('dat', dId, { updateHash: false });
+      }
+      return;
+    }
+
+    if (raw.indexOf('s-') === 0) {
+      var rest = raw.slice(2);
+      var mapMode = false;
+      if (rest.slice(-4) === ':map') {
+        rest = rest.slice(0, -4);
+        mapMode = true;
+      }
+      var st = state.structMap.get(rest) || state.structLowerMap.get(rest.toLowerCase());
+      if (st) {
+        closeOverlayDirect('detail', false);
+        setNav('struct', st.id, { updateHash: false, viewMode: mapMode ? 'bytemap' : 'table' });
+      }
+      return;
+    }
+
+    if (state.rowById.has(raw)) {
+      var targetRow = state.rowById.get(raw);
+      if (els.detailPanel.hidden) {
+        if (!matchesScope(targetRow)) {
+          if (state.navType === 'struct' && targetRow.sg) {
+            setNav('struct', targetRow.sg, { updateHash: false });
+          } else {
+            setNav('all', '', { updateHash: false });
+          }
+        }
+        if (state.cats.size > 0 && !state.cats.has(targetRow._cat)) {
+          state.cats = new Set();
+          recomputeAndRender();
+        }
+      }
+      openDetail(raw, false);
+      if (state.filteredRows.some(function (r) { return r.id === raw; })) {
+        ensureRowRenderedAndScroll(raw, 'nearest');
+      }
+    }
+  }
+
+  /* Mobile Sidebar & Legend Sheet */
+  function openMobileSidebar(scrollToDats) {
+    els.sidebar.classList.add('open');
+    els.sidebarBackdrop.hidden = false;
+    els.sidebarToggle.setAttribute('aria-expanded', 'true');
+    pushOverlayEntry('sidebar', els.sidebarToggle, null);
+    syncLayoutClasses();
+    if (scrollToDats && els.navDatsSection && els.navDatsSection.scrollIntoView) {
+      els.navDatsSection.scrollIntoView({ block: 'start' });
+    }
+    if (els.sidebarClose) els.sidebarClose.focus();
+  }
+
+  function closeMobileSidebar() {
+    requestCloseOverlay('sidebar');
+  }
+
+  function openLegend() {
+    els.legendPopover.hidden = false;
+    els.legendToggle.setAttribute('aria-expanded', 'true');
+    if (isMobileLayout()) {
+      pushOverlayEntry('legend', els.legendToggle, null);
+      if (els.legendClose) els.legendClose.focus();
+    }
+    syncLayoutClasses();
+  }
+
+  function closeLegend() {
+    if (els.legendPopover.hidden) return;
+    if (isMobileLayout()) {
+      requestCloseOverlay('legend');
+    } else {
+      closeOverlayDirect('legend', true);
+    }
+  }
+
+  /* Focus Trap inside Active Dialog (Filter Modal / Scope Sheet) */
+  function handleDialogTabTrap(e, dialogRoot) {
+    var focusable = dialogRoot.querySelectorAll(
+      'button:not([disabled]), input:not([disabled]), select:not([disabled]), summary, a[href], [tabindex]:not([tabindex="-1"])'
+    );
+    if (!focusable.length) return;
+    var first = focusable[0];
+    var last = focusable[focusable.length - 1];
+    if (e.shiftKey && document.activeElement === first) {
+      e.preventDefault();
+      last.focus();
+    } else if (!e.shiftKey && document.activeElement === last) {
+      e.preventDefault();
+      first.focus();
+    }
+  }
+
+  /* Event Wiring */
+  function bindEvents() {
+    els.themeToggle.addEventListener('click', toggleTheme);
+
+    if (els.desktopSidebarToggle) {
+      els.desktopSidebarToggle.addEventListener('click', function () {
+        setDesktopSidebarCollapsed(!document.body.classList.contains('sidebar-collapsed'));
+      });
+    }
+
+    els.legendToggle.addEventListener('click', function (e) {
+      e.stopPropagation();
+      if (els.legendPopover.hidden) openLegend();
+      else closeLegend();
+    });
+
+    if (els.legendClose) els.legendClose.addEventListener('click', closeLegend);
+    if (els.legendBackdrop) els.legendBackdrop.addEventListener('click', closeLegend);
+
+    document.addEventListener('click', function (e) {
+      if (!els.legendPopover.hidden && !isMobileLayout() && !els.legendPopover.contains(e.target) && !els.legendToggle.contains(e.target)) {
+        closeLegend();
+      }
+    });
+
+    els.brandReset.addEventListener('click', function (e) {
+      e.preventDefault();
+      resetAllFilters();
+    });
+
+    els.sidebarToggle.addEventListener('click', function () {
+      if (els.sidebar.classList.contains('open')) closeMobileSidebar();
+      else openMobileSidebar(false);
+    });
+    els.sidebarClose.addEventListener('click', closeMobileSidebar);
+    els.sidebarBackdrop.addEventListener('click', closeMobileSidebar);
+
+    function handleNavClick(e) {
+      var btn = e.target.closest('[data-nav-type]');
+      if (!btn) return;
+      setNav(btn.getAttribute('data-nav-type'), btn.getAttribute('data-nav-id') || '');
+    }
+    els.sidebar.addEventListener('click', handleNavClick);
+
+    // Mobile unified scope selector bar & scope picker sheet
+    if (els.mobileScopeBtn) {
+      els.mobileScopeBtn.addEventListener('click', openScopeSheet);
+    }
+    if (els.mobileScopeBack) {
+      els.mobileScopeBack.addEventListener('click', function () {
+        setNav('all', '');
+      });
+    }
+    if (els.mobileViewSeg) {
+      els.mobileViewSeg.addEventListener('click', function (e) {
+        var viewBtn = e.target.closest('[data-view]');
+        if (!viewBtn) return;
+        var mode = viewBtn.getAttribute('data-view');
+        if (state.viewMode !== mode) {
+          state.viewMode = mode;
+          renderContextBar();
+          renderMobileScopeBar();
+          renderActiveView();
+          if (state.navType === 'struct') {
+            setUrlHash('s-' + state.navId + (mode === 'bytemap' ? ':map' : ''));
+          }
+          if (mode === 'table' && state.selectedId) {
+            ensureRowRenderedAndScroll(state.selectedId, 'center');
+          }
+          updateStickyOffsets();
+        }
+      });
+    }
+    if (els.mobileCtxInfoBtn) {
+      els.mobileCtxInfoBtn.addEventListener('click', function () {
+        state.mobileCtxOpen = !state.mobileCtxOpen;
+        renderMobileScopeBar();
+        syncControlsSubVisibility();
+      });
+    }
+    if (els.scopeSheetClose) {
+      els.scopeSheetClose.addEventListener('click', closeScopeSheet);
+    }
+    if (els.scopeSheet) {
+      els.scopeSheet.addEventListener('click', function (e) {
+        if (e.target === els.scopeSheet) {
+          closeScopeSheet();
+          return;
+        }
+        var scBtn = e.target.closest('[data-scope-type]');
+        if (!scBtn) return;
+        var sType = scBtn.getAttribute('data-scope-type');
+        var sId = scBtn.getAttribute('data-scope-id') || '';
+        closeOverlayDirect('scope', false);
+        setNav(sType, sId);
+      });
+    }
+
+    // Mobile header section name & section sheet
+    if (els.sectionSwitch) els.sectionSwitch.addEventListener('click', openSectionSheet);
+    if (els.sectionSheetClose) els.sectionSheetClose.addEventListener('click', closeSectionSheet);
+    if (els.sectionSheet) {
+      els.sectionSheet.addEventListener('click', function (e) {
+        if (e.target === els.sectionSheet) {
+          closeSectionSheet();
+          return;
+        }
+        var pick = e.target.closest('[data-pick-section]');
+        if (pick) pickSectionFromSheet(pick.getAttribute('data-pick-section'));
+      });
+    }
+
+    // DAT table sheet (<= 720px): pick a table, the sheet closes, the filter stays
+    if (els.datSheetClose) els.datSheetClose.addEventListener('click', closeDatSheet);
+    if (els.datSheet) {
+      els.datSheet.addEventListener('click', function (e) {
+        if (e.target === els.datSheet) {
+          closeDatSheet();
+          return;
+        }
+        var tb = e.target.closest('[data-dat-table]');
+        if (!tb) return;
+        datSetTable(tb.getAttribute('data-dat-table'));
+        closeDatSheet();
+      });
+    }
+
+    // Search
+    els.searchInput.addEventListener('input', function () {
+      var val = els.searchInput.value;
+      clearTimeout(searchTimer);
+      searchTimer = setTimeout(function () {
+        state.query = val;
+        state.focusedId = null;
+        recomputeAndRender();
+      }, 40);
+    });
+
+    els.searchClear.addEventListener('click', function () {
+      els.searchInput.value = '';
+      state.query = '';
+      state.focusedId = null;
+      recomputeAndRender();
+      els.searchInput.focus();
+    });
+
+    // Mobile sort cycle button (omit V in public edition)
+    if (els.mobileSortBtn) {
+      els.mobileSortBtn.addEventListener('click', function () {
+        state.autoSortForStorage = false;
+        var rel = relevanceOn();  // v3.23: over the relevance order the cycle starts at its first sort, which then wins
+        if (state.sortBeforeQuery) state.sortBeforeQuery.picked = true;
+        var cycle = state.isFull
+          ? SORT_CYCLE
+          : SORT_CYCLE.filter(function (c) { return c.key !== 'v'; });
+        var idx = -1;
+        for (var i = 0; i < cycle.length; i++) {
+          if (!rel && cycle[i].key === state.sortKey && cycle[i].dir === state.sortDir) {
+            idx = i;
+            break;
+          }
+        }
+        var next = cycle[(idx + 1) % cycle.length];
+        state.sortKey = next.key;
+        state.sortDir = next.dir;
+        recomputeAndRender();
+      });
+    }
+
+    // Active chips remove & single "필터 지우기"
+    els.activeChips.addEventListener('click', function (e) {
+      var btn = e.target.closest('[data-clear-filter]');
+      if (!btn) return;
+      clearSingleFilter(btn.getAttribute('data-clear-filter'));
+    });
+
+    // Status banner actions
+    els.statusBanner.addEventListener('click', function (e) {
+      if (e.target.id === 'banner-clear-filters') {
+        state.navType = 'all';
+        state.navId = '';
+        state.viewMode = 'table';
+        state.cats = new Set();
+        state.perms = new Set();
+        state.storageOnly = false;
+        state.cautionOnly = false;
+        state.effectOnly = false;
+        state.dynOnly = false;
+        state.unverifiedOnly = false;
+        state.ptrFilter = 'all';
+        state.minSize = 0;
+        state.syncFilter = 'all';
+        state.euddbFilter = 'all';
+        state.autoSortForStorage = false;
+        state.autoExpandedCatsForStorage = false;
+        renderSidebar();
+        recomputeAndRender();
+      } else if (e.target.id === 'banner-show-all-cats') {
+        state.cats = new Set();
+        state.autoExpandedCatsForStorage = false;
+        recomputeAndRender();
+      }
+    });
+
+    // Empty state actions
+    els.tableEmpty.addEventListener('click', function (e) {
+      if (e.target.id === 'empty-clear-filters') {
+        clearFiltersKeepingScope();
+      } else if (e.target.id === 'empty-search-all') {
+        state.navType = 'all';
+        state.navId = '';
+        state.viewMode = 'table';
+        state.cats = new Set();
+        state.perms = new Set();
+        state.storageOnly = false;
+        state.cautionOnly = false;
+        state.effectOnly = false;
+        state.dynOnly = false;
+        state.unverifiedOnly = false;
+        state.ptrFilter = 'all';
+        state.minSize = 0;
+        state.syncFilter = 'all';
+        state.euddbFilter = 'all';
+        state.autoSortForStorage = false;
+        state.autoExpandedCatsForStorage = false;
+        renderSidebar();
+        recomputeAndRender();
+      }
+    });
+
+    // Common modal close & backdrop
+    if (els.commonModalClose) {
+      els.commonModalClose.addEventListener('click', closeCommonModal);
+    }
+    if (els.commonModalBack) {
+      els.commonModalBack.addEventListener('click', function () {
+        if (state.modalSteps && state.modalSteps.length) history.back();  // the same step the browser's back takes
+        else if (state.commonModalOnBack) state.commonModalOnBack();
+      });
+    }
+    if (els.commonModal) {
+      els.commonModal.addEventListener('click', function (e) {
+        if (e.target === els.commonModal) closeCommonModal();
+      });
+      els.commonModalBody.addEventListener('click', function (e) {
+        // Triggers sheet: the EUD line opens the dictionary row detail
+        var trgRow = e.target.closest('[data-trg-row]');
+        if (trgRow) {
+          trgOpenDictRow(trgRow.getAttribute('data-trg-row'), trgRow);
+          return;
+        }
+        // DAT sheet: a stat_txt value opens that string in TBL; TBL sheet: a 쓰는 곳 row opens that DAT item
+        // (browser back returns to the sheet before)
+        var tblGo = state.dat.stack.length ? e.target.closest('[data-tbl-go]') : null;
+        if (tblGo) {
+          xsecGo({ sec: 'tbl', tbl: parseInt(tblGo.getAttribute('data-tbl-go'), 10) }, tblGo);
+          return;
+        }
+        // Iscript sheet: animation / op / user rows step inside the sheet; DAT images.iscript values open Iscript
+        if (state.isc.stack.length && iscDetailClick(e)) return;
+        if (state.ai.stack.length && aiDetailClick(e)) return;
+        var trgAi = e.target.closest('[data-trg-ai]');
+        if (trgAi) {
+          trgOpenAi(trgAi);
+          return;
+        }
+        var iscGo = state.dat.stack.length ? e.target.closest('[data-isc-go]') : null;
+        if (iscGo) {
+          xsecGo({ sec: 'iscript', mode: 'scripts', isc: [{ k: 'script', s: parseInt(iscGo.getAttribute('data-isc-go'), 10) }] }, iscGo);
+          return;
+        }
+        var chkLink = state.chk.sel ? e.target.closest('[data-chk-dat], [data-chk-trg]') : null;
+        if (chkLink) {
+          chkFollow(chkLink);
+          return;
+        }
+        var tblDat = state.tbl.sel ? e.target.closest('[data-tbl-dat]') : null;
+        var tblEntry = tblDat ? tblParseDat(tblDat.getAttribute('data-tbl-dat')) : null;
+        if (tblEntry) {
+          xsecGo({ sec: 'dat', dat: [tblEntry] }, tblDat);
+          return;
+        }
+        // DAT sheet: a link value steps into that table's item in the same sheet
+        var datGo = state.dat.stack.length ? e.target.closest('[data-dat-go]') : null;
+        if (datGo) {
+          var datEntry = datParseGo(datGo.getAttribute('data-dat-go'));
+          if (datEntry) datStep(1, datEntry, datGo);
+          return;
+        }
+        // Triggers sheet: a named value cell turns the sheet into that argument's value list
+        var trgArg = e.target.closest('[data-trg-arg]');
+        var sheetOp = trgArg ? state.trgOps.get(state.trg.sheetOp) : null;
+        if (sheetOp) {
+          trgOpenValues(sheetOp, parseInt(trgArg.getAttribute('data-trg-arg'), 10), trgArg);
+          return;
+        }
+        // Button modal: a set row / function address steps one screen deeper inside the same modal
+        var bmSet = state.btnModal ? e.target.closest('[data-bm-set]') : null;
+        if (bmSet) {
+          var bIdx = parseInt(bmSet.getAttribute('data-bm-btn') || '', 10);
+          bmPush({ kind: 'set', id: bmSet.getAttribute('data-bm-set'), btnIdx: Number.isFinite(bIdx) ? bIdx : -1 });
+          return;
+        }
+        var bmFn = state.btnModal ? e.target.closest('[data-bm-fn]') : null;
+        if (bmFn) {
+          bmPush({ kind: 'fn', addr: parseHexVal(bmFn.getAttribute('data-bm-fn')) });
+          return;
+        }
+        var copyChip = e.target.closest('[data-copy]');
+        if (copyChip) copyFrom(copyChip);
+      });
+      els.commonModalToolbar.addEventListener('click', function (e) {
+        var m = state.btnModal;
+        if (!m) return;
+        var tabBtn = e.target.closest('[data-bm-tab]');
+        if (tabBtn) {
+          var tab = tabBtn.getAttribute('data-bm-tab');
+          if (tab !== m.tab) {
+            m.tab = tab;
+            m.listScroll = 0;
+            bmRender();
+          }
+          return;
+        }
+        var useBtn = e.target.closest('[data-bm-use]');
+        if (useBtn) {
+          var use = useBtn.getAttribute('data-bm-use');
+          m.fnUse = m.fnUse === use ? 'all' : use;
+          m.listScroll = 0;
+          bmRender();
+        }
+      });
+    }
+
+    // Filter modal
+    els.filterModalOpen.addEventListener('click', openFilterModal);
+    els.filterModalClose.addEventListener('click', closeFilterModal);
+    els.filterModal.addEventListener('click', function (e) {
+      if (e.target === els.filterModal) closeFilterModal();
+    });
+
+    els.filterModalBody.addEventListener('click', function (e) {
+      if (e.target.id === 'modal-include-unsupported') {
+        if (state.modalDraft) {
+          state.modalDraft.cats.add('unsupported');
+          state.modalDraft._autoExpandedCats = false;
+          syncModalUI();
+        }
+        return;
+      }
+      var pill = e.target.closest('.m-pill[data-val]');
+      if (!pill || pill.disabled || !state.modalDraft) return;
+      var groupEl = pill.closest('.modal-opts[data-filter-group]');
+      if (!groupEl) return;
+      var g = groupEl.getAttribute('data-filter-group');
+      var val = pill.getAttribute('data-val');
+      var d = state.modalDraft;
+
+      if (g === 'cats') {
+        d._autoExpandedCats = false;
+        if (val === '__all__') {
+          d.cats = new Set();
+        } else {
+          if (d.cats.has(val)) d.cats.delete(val);
+          else d.cats.add(val);
+        }
+      } else if (g === 'perms') {
+        if (d.perms.has(val)) {
+          d.perms.delete(val);
+          if (d.perms.size === 0 && d._autoExpandedCats && !d.storageOnly && d.cats.size === 0 && state.navType === 'all') {
+            d.cats = new Set(['game']);
+            d._autoExpandedCats = false;
+          }
+        } else {
+          d.perms.add(val);
+          if (isDefaultCats(d.cats)) {
+            var permProbe = cloneFilters(d);
+            permProbe.perms = new Set([val]);
+            if (countMatchesIn(getScopeQueryRows(), permProbe) === 0) {
+              d.cats = new Set();
+              d._autoExpandedCats = true;
+            }
+          }
+        }
+      } else if (g === 'feats') {
+        d[val] = !d[val];
+        // 변수 저장용: storage rows sit in every 종류, so on it widens the default 기본 to 전체 and off it narrows back
+        if (val === 'storageOnly') {
+          if (d.storageOnly) {
+            if (d.cats.size === 1 && d.cats.has('game')) {
+              d.cats = new Set();
+              d._autoExpandedCats = true;
+            }
+          } else if (d._autoExpandedCats && d.perms.size === 0) {
+            if (d.cats.size === 0 && state.navType === 'all') d.cats = new Set(['game']);
+            d._autoExpandedCats = false;
+          }
+        }
+      } else if (g === 'ptr') {
+        d.ptrFilter = val;
+      } else if (g === 'minSize') {
+        d.minSize = parseInt(val, 10) || 0;
+      } else if (g === 'sync') {
+        d.syncFilter = val;
+      } else if (g === 'euddb') {
+        d.euddbFilter = val;
+      }
+      syncModalUI();
+    });
+
+    els.filterModalReset.addEventListener('click', function () {
+      state.modalDraft = defaultFiltersForScope(state.navType);
+      state.modalDraft._autoExpandedCats = false;
+      syncModalUI();
+    });
+
+    els.filterModalApply.addEventListener('click', applyModalDraft);
+
+    // Column sort
+    document.querySelector('.addr-table thead').addEventListener('click', function (e) {
+      var btn = e.target.closest('.sort-btn[data-sort]');
+      if (!btn) return;
+      state.autoSortForStorage = false;
+      var rel = relevanceOn();  // a header pressed over the relevance order starts that sort fresh
+      if (state.sortBeforeQuery) state.sortBeforeQuery.picked = true;  // v3.23: the reader's sort wins over relevance
+      var key = btn.getAttribute('data-sort');
+      if (!rel && state.sortKey === key) {
+        state.sortDir = state.sortDir === 'asc' ? 'desc' : 'asc';
+      } else {
+        state.sortKey = key;
+        state.sortDir = (key === 'size' || key === 'perm' || key === 'v') ? 'desc' : 'asc';
+      }
+      recomputeAndRender();
+    });
+
+    // Context bar
+    els.contextBar.addEventListener('click', function (e) {
+      var viewBtn = e.target.closest('[data-view]');
+      if (viewBtn) {
+        var mode = viewBtn.getAttribute('data-view');
+        if (state.viewMode !== mode) {
+          state.viewMode = mode;
+          renderContextBar();
+          renderActiveView();
+          if (state.navType === 'struct') {
+            setUrlHash('s-' + state.navId + (mode === 'bytemap' ? ':map' : ''));
+          }
+          if (mode === 'table' && state.selectedId) {
+            ensureRowRenderedAndScroll(state.selectedId, 'center');
+          }
+          updateStickyOffsets();
+        }
+        return;
+      }
+    });
+
+    // Section tabs & section panes (filter, more, copy, owner toggle, related dictionary row)
+    els.sectionTabs.addEventListener('click', function (e) {
+      var tab = e.target.closest('[data-section]');
+      if (tab) openSectionFromTab(tab.getAttribute('data-section'));
+    });
+
+    // PC Triggers panel: value-list filter (redraws the list only, so the box keeps focus)
+    document.addEventListener('input', function (e) {
+      if (!e.target || !e.target.hasAttribute || !e.target.hasAttribute('data-trg-vfilter')) return;
+      var op = state.trgOps.get(state.trg.sel);
+      var arg = op ? op.args[state.trg.view] : null;
+      var box = e.target.parentNode ? e.target.parentNode.querySelector('.trg-vbody') : null;
+      state.trg.vq = e.target.value;
+      if (arg && box) box.innerHTML = trgValuesList(arg, state.trg.vq);
+    });
+
+    document.addEventListener('input', function (e) {
+      var secId = e.target && e.target.getAttribute ? e.target.getAttribute('data-section-filter') : null;
+      if (!secId) return;
+      state.sectionQuery[secId] = e.target.value;
+      state.sectionLimit[secId] = MOBILE_BTNSET_PAGE;
+      renderSection(getSection(secId));
+    });
+
+    document.addEventListener('click', function (e) {
+      var pane = e.target.closest ? e.target.closest('.section-pane') : null;
+      if (!pane) return;
+      var sec = getSection(pane.getAttribute('data-section'));
+      if (!sec) return;
+      if (sec.id === 'triggers' && trgHandleClick(e)) return;
+      if (sec.id === 'dat' && datHandleClick(e)) return;
+      if (sec.id === 'tbl' && tblHandleClick(e)) return;
+      if (sec.id === 'chk' && chkHandleClick(e)) return;
+      if (sec.id === 'iscript' && iscHandleClick(e)) return;
+      if (sec.id === 'ai' && aiHandleClick(e)) return;
+      var copyBtn = e.target.closest('[data-copy]');
+      if (copyBtn) {
+        copyFrom(copyBtn);
+        return;
+      }
+      var moreBtn = e.target.closest('[data-section-more]');
+      if (moreBtn) {
+        state.sectionLimit[sec.id] = (state.sectionLimit[sec.id] || MOBILE_BTNSET_PAGE) + MOBILE_BTNSET_PAGE;
+        renderSection(sec);
+      }
+    });
+
+    els.calcStrip.addEventListener('click', function (e) {
+      var copyBtn = e.target.closest('[data-copy]');
+      if (copyBtn) copyText(copyBtn.getAttribute('data-copy'));
+    });
+
+    els.tableBody.addEventListener('click', function (e) {
+      var tr = e.target.closest('tr[data-row-id]');
+      if (!tr) return;
+      openDetail(tr.getAttribute('data-row-id'), true, tr);
+    });
+
+    els.bytemapSection.addEventListener('click', function (e) {
+      if (e.target.id === 'bm-clear-filters') {
+        clearFiltersKeepingScope();
+        return;
+      }
+      var colsBtn = e.target.closest('[data-bm-cols]');
+      if (colsBtn) {
+        state.bmColsPref = parseInt(colsBtn.getAttribute('data-bm-cols'), 10) || 'auto';
+        renderByteMap();
+        return;
+      }
+      var cell = e.target.closest('.bm-cell[data-row-id]');
+      if (!cell) return;
+      openDetail(cell.getAttribute('data-row-id'), true, cell);
+    });
+
+    els.loadMoreBtn.addEventListener('click', appendTableBatch);
+
+    // Detail controls
+    els.detailClose.addEventListener('click', function () { closeDetail(true); });
+    if (els.detailBack) els.detailBack.addEventListener('click', function () { closeDetail(true); });
+    els.detailBackdrop.addEventListener('click', function () { closeDetail(true); });
+    els.detailPrev.addEventListener('click', function () { navigateDetail(-1); });
+    els.detailNext.addEventListener('click', function () { navigateDetail(1); });
+    if (els.detailMPrev) els.detailMPrev.addEventListener('click', function () { navigateDetail(-1); });
+    if (els.detailMNext) els.detailMNext.addEventListener('click', function () { navigateDetail(1); });
+
+    // Horizontal touch swipe between rows (respects <36px Android system back edge!)
+    var touchStartX = 0;
+    var touchStartY = 0;
+    var touchIgnore = false;
+    els.detailBody.addEventListener('touchstart', function (e) {
+      if (!isMobileLayout() || e.touches.length !== 1) return;
+      touchStartX = e.touches[0].clientX;
+      touchStartY = e.touches[0].clientY;
+      touchIgnore = touchStartX < 36 || Boolean(e.target.closest('.info-pre, .vals-table, .detail-table-wrap'));
+    }, { passive: true });
+    els.detailBody.addEventListener('touchend', function (e) {
+      if (touchIgnore || !isMobileLayout() || e.changedTouches.length !== 1) return;
+      var dx = e.changedTouches[0].clientX - touchStartX;
+      var dy = e.changedTouches[0].clientY - touchStartY;
+      if (Math.abs(dx) >= 60 && Math.abs(dx) > Math.abs(dy) * 1.6) {
+        if (dx < 0) navigateDetail(1);
+        else navigateDetail(-1);
+      }
+    }, { passive: true });
+
+    initDetailResizer();
+
+    els.detailBody.addEventListener('click', function (e) {
+      var copyBtn = e.target.closest('[data-copy]');
+      if (copyBtn) {
+        copyFrom(copyBtn);
+        return;
+      }
+      var unionBtn = e.target.closest('[data-open-union-modal]');
+      if (unionBtn) {
+        var uRow = state.rowById.get(unionBtn.getAttribute('data-open-union-modal'));
+        openUnionModal(uRow, unionBtn);
+        return;
+      }
+      var prevStBtn = e.target.closest('[data-preview-struct]');
+      if (prevStBtn) {
+        openStructPreviewModal(prevStBtn.getAttribute('data-preview-struct'), prevStBtn);
+        return;
+      }
+      var expTblBtn = e.target.closest('[data-expand-table]');
+      if (expTblBtn) {
+        var tRow = state.rowById.get(expTblBtn.getAttribute('data-expand-table'));
+        if (tRow) openTableExpandModal(tRow, expTblBtn);
+        return;
+      }
+      var expSrcBtn = e.target.closest('[data-expand-sources]');
+      if (expSrcBtn) {
+        e.preventDefault();
+        e.stopPropagation();
+        var sRow = state.rowById.get(expSrcBtn.getAttribute('data-expand-sources'));
+        if (sRow) openSourcesExpandModal(sRow, expSrcBtn);
+        return;
+      }
+      var relBtn = e.target.closest('[data-open-related]');
+      if (relBtn) {
+        openDetailRelated(relBtn.getAttribute('data-open-related'));
+        return;
+      }
+      var uinfoBtn = e.target.closest('[data-open-uinfo-modal]');
+      if (uinfoBtn) {
+        openUnitInfoModal(uinfoBtn);
+        return;
+      }
+      if (e.target.id === 'detail-open-btnsets') {
+        // A dictionary address search inside a set opens the modal straight on that set
+        // (the row's own address 0x515BE8 means the row itself: the modal opens on the lists)
+        var spq = state.parsedQuery;
+        var sumRow = state.rowById.get(FN_KIND_ROW.button);
+        var setHit = spq && spq.type === 'address' && !(sumRow && spq.addr === sumRow._addr) ? matchButtonSetAddress(spq.addr) : null;
+        openButtonsModal(e.target, setHit);
+      }
+    });
+
+    // Lazy render large internal.sources lists only on first expand
+    els.detailBody.addEventListener('toggle', function (e) {
+      var det = e.target;
+      if (!det || det.tagName !== 'DETAILS' || !det.open) return;
+      var rid = det.getAttribute('data-lazy-sources');
+      if (!rid || det.getAttribute('data-rendered') === '1') return;
+      var row = state.rowById.get(rid);
+      var body = det.querySelector('.internal-sources-body');
+      if (row && row.internal && body) {
+        body.innerHTML = renderInternalSourcesHtml(row.internal.sources);
+        det.setAttribute('data-rendered', '1');
+      }
+    }, true);
+
+    function scrollPageToTop() {
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    }
+    if (els.scrollTopBtn) {
+      els.scrollTopBtn.addEventListener('click', scrollPageToTop);
+    }
+    if (els.mobileScrollTopBtn) {
+      els.mobileScrollTopBtn.addEventListener('click', scrollPageToTop);
+    }
+
+    window.addEventListener('scroll', syncScrollTopBtn, { passive: true });
+
+    // Full Keyboard-First Lookup Loop + Accessibility
+    document.addEventListener('keydown', function (e) {
+      // v3.24: Ctrl+K (⌘K) opens 전체 검색 in every section
+      if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && (e.key === 'k' || e.key === 'K')) {
+        e.preventDefault();
+        gsOpen(document.activeElement);
+        return;
+      }
+      var tag = (document.activeElement && document.activeElement.tagName) || '';
+      var inInput = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
+      var isSearchInput = document.activeElement === els.searchInput;
+
+      if (els.commonModal && !els.commonModal.hidden) {
+        if (e.key === 'Tab') {
+          handleDialogTabTrap(e, els.commonModal);
+          return;
+        }
+        if (e.key === 'Escape') {
+          e.preventDefault();
+          closeCommonModal();
+          return;
+        }
+        return;
+      }
+
+      if (!els.filterModal.hidden) {
+        if (e.key === 'Tab') {
+          handleDialogTabTrap(e, els.filterModal);
+          return;
+        }
+        if (e.key === 'Escape') {
+          e.preventDefault();
+          closeFilterModal();
+          return;
+        }
+        return;
+      }
+
+      if (els.scopeSheet && !els.scopeSheet.hidden) {
+        if (e.key === 'Tab') {
+          handleDialogTabTrap(e, els.scopeSheet);
+          return;
+        }
+        if (e.key === 'Escape') {
+          e.preventDefault();
+          closeScopeSheet();
+          return;
+        }
+        return;
+      }
+
+      if (els.sectionSheet && !els.sectionSheet.hidden) {
+        if (e.key === 'Tab') {
+          handleDialogTabTrap(e, els.sectionSheet);
+          return;
+        }
+        if (e.key === 'Escape') {
+          e.preventDefault();
+          closeSectionSheet();
+          return;
+        }
+        return;
+      }
+
+      if (els.datSheet && !els.datSheet.hidden) {
+        if (e.key === 'Tab') {
+          handleDialogTabTrap(e, els.datSheet);
+          return;
+        }
+        if (e.key === 'Escape') {
+          e.preventDefault();
+          closeDatSheet();
+          return;
+        }
+        return;
+      }
+
+      if (e.key === 'Escape') {
+        if (!els.legendPopover.hidden) {
+          e.preventDefault();
+          closeLegend();
+        } else if (els.sidebar.classList.contains('open')) {
+          e.preventDefault();
+          closeMobileSidebar();
+        } else if (!els.detailPanel.hidden) {
+          e.preventDefault();
+          closeDetail(true);
+        } else if (state.section === 'triggers' && state.trg.sel) {
+          e.preventDefault();
+          state.trg.sel = '';
+          trgRerender();
+        } else if (state.section === 'dat' && state.dat.stack.length) {
+          e.preventDefault();
+          state.dat.stack = [];
+          datRefreshPanel();
+        } else if (state.section === 'tbl' && state.tbl.sel) {
+          e.preventDefault();
+          state.tbl.sel = 0;
+          tblRefreshPanel();
+        } else if (state.section === 'ai' && state.ai.stack.length) {
+          e.preventDefault();
+          state.ai.stack = [];
+          aiRefreshPanel();
+        } else if (state.section === 'iscript' && state.isc.stack.length) {
+          e.preventDefault();
+          state.isc.stack = [];
+          iscRefreshPanel();
+        } else if (state.section === 'chk' && state.chk.sel) {
+          e.preventDefault();
+          state.chk.sel = '';
+          chkRefreshPanel();
+        } else if (isSearchInput) {
+          els.searchInput.blur();
+        }
+        return;
+      }
+
+      if (state.section !== 'dict') {
+        if (e.key === 'Enter' && tag === 'TR' && (e.target.hasAttribute('data-trg-op') || e.target.hasAttribute('data-dat-row') || e.target.hasAttribute('data-tbl-row') || e.target.hasAttribute('data-chk-sec') || e.target.hasAttribute('data-isc-script') || e.target.hasAttribute('data-isc-opl') || e.target.hasAttribute('data-ai-script') || e.target.hasAttribute('data-ai-opl'))) {
+          e.preventDefault();
+          e.target.click();
+          return;
+        }
+        var secRefs = state.sectionPanes && state.sectionPanes[state.section];
+        if (e.key === '/' && !inInput && !e.ctrlKey && !e.metaKey && !e.altKey && secRefs && secRefs.filter) {
+          e.preventDefault();
+          secRefs.filter.focus();
+          secRefs.filter.select();
+        }
+        return;
+      }
+
+      if (e.key === '/' && !inInput && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        e.preventDefault();
+        els.searchInput.focus();
+        els.searchInput.select();
+        return;
+      }
+
+      if (!els.legendPopover.hidden) return;
+
+      if ((isSearchInput || !inInput) && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        if (e.key === 'ArrowDown') {
+          e.preventDefault();
+          moveKeyboardFocus(1);
+          return;
+        }
+        if (e.key === 'ArrowUp') {
+          e.preventDefault();
+          moveKeyboardFocus(-1);
+          return;
+        }
+        if (e.key === 'Enter' && (isSearchInput || (tag !== 'BUTTON' && tag !== 'A' && tag !== 'SUMMARY'))) {
+          if (state.filteredRows.length > 0) {
+            e.preventDefault();
+            var targetId = (state.focusedId && state.filteredRows.some(function (r) { return r.id === state.focusedId; }))
+              ? state.focusedId
+              : state.filteredRows[0].id;
+            var openerEl = isSearchInput ? els.searchInput : document.activeElement;
+            if (isSearchInput) els.searchInput.blur();
+            openDetail(targetId, true, openerEl);
+          }
+          return;
+        }
+      }
+
+      if (!inInput && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        if (e.key === '[' && window.innerWidth >= 860) {
+          e.preventDefault();
+          setDesktopSidebarCollapsed(!document.body.classList.contains('sidebar-collapsed'));
+          return;
+        }
+        if (e.key === 'c' || e.key === 'C') {
+          var cRow = state.rowById.get(state.selectedId || state.focusedId);
+          if (cRow && cRow._hex) {
+            e.preventDefault();
+            copyText(cRow._hex);
+          }
+          return;
+        }
+        if (e.key === 'e' || e.key === 'E') {
+          var eRow = state.rowById.get(state.selectedId || state.focusedId);
+          if (eRow && eRow._addr !== null) {
+            e.preventDefault();
+            copyText(String(toEpd(eRow._addr).epd));
+          }
+        }
+      }
+    });
+
+    window.addEventListener('resize', function () {
+      var nowMobile = isMobileLayout();
+      if (nowMobile !== state.wasMobile) {
+        state.wasMobile = nowMobile;
+        syncSearchPlaceholder();
+        renderFilterState();
+        renderMobileScopeBar();
+        syncControlsSubVisibility();
+        if (state.section !== 'dict') renderSection(getSection(state.section));
+      }
+      // DAT draws one list form (rows <= 720px, table above): redraw when the width crosses that line
+      if (state.section === 'dat' && trgIsCompact() !== state.dat.compact) renderSection(getSection('dat'));
+      if (state.section === 'tbl' && trgIsCompact() !== state.tbl.compact) renderSection(getSection('tbl'));
+      if (state.section === 'chk' && trgIsCompact() !== state.chk.compact) renderSection(getSection('chk'));
+      if (state.section === 'iscript' && trgIsCompact() !== state.isc.compact) renderSection(getSection('iscript'));
+      if (state.section === 'ai' && trgIsCompact() !== state.ai.compact) renderSection(getSection('ai'));
+      syncLayoutClasses();
+      updateStickyOffsets();
+      if (!isDetailOverlay()) {
+        var curDw = parseInt(getComputedStyle(document.documentElement).getPropertyValue('--detail-w'), 10);
+        if (Number.isFinite(curDw)) applyDetailWidth(curDw, false);
+      }
+      if (state.navType === 'struct' && state.viewMode === 'bytemap') {
+        if (getByteMapCols() !== state.lastBmCols) {
+          renderByteMap();
+        }
+      }
+    });
+
+    window.addEventListener('popstate', function (e) {
+      // v3.23: one stepped screen of the common modal back (the screen before it, as its ‹ name button does)
+      if (state.modalSteps && state.modalSteps.length && els.commonModal && !els.commonModal.hidden &&
+          ((e.state && e.state.modalStep) || 0) < state.modalSteps.length) {
+        var stepBack = state.modalSteps.pop();
+        state.modalBackNav = true;
+        try { stepBack(); } finally { state.modalBackNav = false; }
+        return;
+      }
+      // TBL / DAT entries written by a step between the two details redraw that view (xsecGo)
+      if (e.state && e.state.xsec && getSection(e.state.xsec.sec)) {
+        xsecShow(e.state.xsec, null, false, e.state);
+        return;
+      }
+      var targetDepth = (e.state && typeof e.state.depth === 'number') ? e.state.depth : 0;
+      if (state.overlayStack.length > targetDepth) {
+        while (state.overlayStack.length > targetDepth) {
+          var top = state.overlayStack[state.overlayStack.length - 1];
+          closeOverlayDirect(top.type, true);
+        }
+        // A detail opened from a section pane returns to that section
+        var backSec = getSection(decodeURIComponent((window.location.hash || '').replace(/^#/, '')).trim());
+        if (backSec && backSec.id !== state.section) applyHashFromLocation();
+        return;
+      }
+      if (e.state && typeof e.state.jumpIndex === 'number') {
+        state.detailJumpCount = e.state.jumpIndex;
+      } else {
+        state.detailJumpCount = 0;
+      }
+      applyHashFromLocation();
+    });
+
+    window.addEventListener('hashchange', applyHashFromLocation);
+
+    if ('ResizeObserver' in window) {
+      stickyObserver = new ResizeObserver(function () {
+        updateStickyOffsets();
+        if (state.navType === 'struct' && state.viewMode === 'bytemap' && state.bmColsPref === 'auto') {
+          if (getByteMapCols() !== state.lastBmCols) {
+            renderByteMap();
+          }
+        }
+      });
+      if (els.topbar) stickyObserver.observe(els.topbar);
+      if (els.controlsBar) stickyObserver.observe(els.controlsBar);
+      if (els.contextBar) stickyObserver.observe(els.contextBar);
+      if (els.workspace) stickyObserver.observe(els.workspace);
+    }
+
+    if ('IntersectionObserver' in window) {
+      observer = new IntersectionObserver(function (entries) {
+        for (var i = 0; i < entries.length; i++) {
+          if (entries[i].isIntersecting && !els.tableSection.hidden) {
+            appendTableBatch();
+          }
+        }
+      }, { rootMargin: '320px 0px' });
+      observer.observe(els.scrollSentinel);
+    }
+  }
+
+  function resetAllFilters() {
+    state.navType = 'all';
+    state.navId = '';
+    state.viewMode = 'table';
+    state.mobileCtxOpen = false;
+    state.cats = new Set(['game']);
+    state.perms = new Set();
+    state.storageOnly = false;
+    state.cautionOnly = false;
+    state.effectOnly = false;
+    state.dynOnly = false;
+    state.unverifiedOnly = false;
+    state.ptrFilter = 'all';
+    state.minSize = 0;
+    state.syncFilter = 'all';
+    state.euddbFilter = 'all';
+    state.autoSortForStorage = false;
+    state.autoExpandedCatsForStorage = false;
+    state.query = '';
+    state.sortKey = 'addr';
+    state.sortDir = 'asc';
+    state.focusedId = null;
+    state.section = 'dict';
+    applySectionVisibility();
+    renderSectionTabs();
+    els.searchInput.value = '';
+    closeOverlayDirect('detail', false);
+    setUrlHash('');
+    renderSidebar();
+    recomputeAndRender();
+  }
+
+  function initDomRefs() {
+    els.topbar = $('topbar');
+    els.workspace = $('workspace');
+    els.controlsBar = $('controls-bar');
+    els.engineVersion = $('engine-version');
+    els.editionBadge = $('edition-badge');
+    els.sidebarEngineVersion = $('sidebar-engine-version');
+    els.brandReset = $('brand-reset');
+    els.desktopSidebarToggle = $('desktop-sidebar-toggle');
+    els.legendToggle = $('legend-toggle');
+    els.gsToggle = $('gs-toggle');
+    els.legendPopover = $('legend-popover');
+    els.legendBackdrop = $('legend-backdrop');
+    els.legendClose = $('legend-close');
+    els.themeToggle = $('theme-toggle');
+    els.themeLabel = $('theme-label');
+    els.themeIconMoon = $('theme-icon-moon');
+    els.themeIconSun = $('theme-icon-sun');
+
+    els.sidebar = $('sidebar');
+    els.sidebarToggle = $('sidebar-toggle');
+    els.sidebarClose = $('sidebar-close');
+    els.sidebarBackdrop = $('sidebar-backdrop');
+    els.navAll = $('nav-all');
+    els.navAllCount = $('nav-all-count');
+    els.navStructs = $('nav-structs');
+    els.navDatsSection = $('nav-dats-section');
+    els.navDats = $('nav-dats');
+    els.navGroups = $('nav-groups');
+
+    els.searchInput = $('search-input');
+    els.searchClear = $('search-clear');
+    els.controlsSub = $('controls-sub');
+    els.calcStrip = $('calc-strip');
+    els.filterModalOpen = $('filter-modal-open');
+    els.filterBadge = $('filter-badge');
+    els.activeChips = $('active-chips');
+    els.resultCount = $('result-count');
+    els.mobileScopeBar = $('mobile-scope-bar');
+    els.mobileScopeBack = $('mobile-scope-back');
+    els.mobileScopeSlash = $('mobile-scope-slash');
+    els.mobileScopeBtn = $('mobile-scope-btn');
+    els.mobileScopeLabel = $('mobile-scope-label');
+    els.mobileScopeCount = $('mobile-scope-count');
+    els.mobileViewSeg = $('mobile-view-seg');
+    els.mobileCtxInfoBtn = $('mobile-ctx-info-btn');
+    els.mobileCtxDrawer = $('mobile-ctx-drawer');
+    els.mobileSortBtn = $('mobile-sort-btn');
+    els.mobileVersionShort = $('mobile-version-short');
+
+    els.scopeSheet = $('scope-sheet');
+    els.scopeSheetClose = $('scope-sheet-close');
+    els.scopeSheetBody = $('scope-sheet-body');
+
+    els.filterModal = $('filter-modal');
+    els.filterModalClose = $('filter-modal-close');
+    els.filterModalBody = $('filter-modal-body');
+    els.filterModalReset = $('filter-modal-reset');
+    els.filterModalApply = $('filter-modal-apply');
+    els.modalMatchCount = $('modal-match-count');
+    els.modalEuddbDetails = $('modal-euddb-details');
+    els.modalEuddbActiveTag = $('modal-euddb-active-tag');
+    els.modalEuddbHint = $('modal-euddb-hint');
+    els.featEffectOnly = $('feat-effect-only');
+    els.featDynOnly = $('feat-dyn-only');
+    els.featUnverifiedOnly = $('feat-unverified-only');
+
+    els.commonModal = $('common-modal');
+    els.commonModalDialog = $('common-modal-dialog');
+    els.commonModalClose = $('common-modal-close');
+    els.commonModalBack = $('common-modal-back');
+    els.commonModalTitle = $('common-modal-title');
+    els.commonModalBadge = $('common-modal-badge');
+    els.commonModalMeta = $('common-modal-meta');
+    els.commonModalSubtitle = $('common-modal-subtitle');
+    els.commonModalToolbar = $('common-modal-toolbar');
+    els.commonModalBody = $('common-modal-body');
+    els.commonModalFooter = $('common-modal-footer');
+
+    els.contextBar = $('context-bar');
+    els.sectionTabs = $('section-tabs');
+    els.sectionSwitch = $('section-switch');
+    els.sectionSwitchLabel = $('section-switch-label');
+    els.sectionSheet = $('section-sheet');
+    els.sectionSheetClose = $('section-sheet-close');
+    els.sectionSheetBody = $('section-sheet-body');
+    els.datSheet = $('dat-sheet');
+    els.datSheetClose = $('dat-sheet-close');
+    els.datSheetBody = $('dat-sheet-body');
+    els.appShell = $('section-dict');
+
+    els.bytemapSection = $('bytemap-section');
+    els.tableSection = $('table-section');
+    els.statusBanner = $('status-banner');
+    els.addrTable = $('addr-table');
+    els.tableBody = $('table-body');
+    els.tableEmpty = $('table-empty');
+    els.loadMoreBar = $('load-more-bar');
+    els.loadMoreStatus = $('load-more-status');
+    els.loadMoreBtn = $('load-more-btn');
+    els.scrollSentinel = $('scroll-sentinel');
+
+    els.detailBackdrop = $('detail-backdrop');
+    els.detailPanel = $('detail-panel');
+    els.detailResizer = $('detail-resizer');
+    els.detailPrev = $('detail-prev');
+    els.detailNext = $('detail-next');
+    els.detailPos = $('detail-pos');
+    els.detailClose = $('detail-close');
+    els.detailBack = $('detail-back');
+    els.detailMPrev = $('detail-m-prev');
+    els.detailMNext = $('detail-m-next');
+    els.detailMPos = $('detail-m-pos');
+    els.detailBody = $('detail-body');
+
+    els.scrollTopBtn = $('scroll-top-btn');
+    els.mobileScrollTopBtn = $('mobile-scroll-top-btn');
+    els.toast = $('toast');
+  }
+
+  function syncSearchPlaceholder() {
+    if (!els.searchInput) return;
+    els.searchInput.placeholder = '주소 · EPD · 이름 검색';
+  }
+
+  function updateStaticLabelsFromStats() {
+    syncSearchPlaceholder();
+    if (!state.data) return;
+    if (state.data.engine) {
+      els.engineVersion.textContent = state.data.engine;
+      if (els.sidebarEngineVersion) els.sidebarEngineVersion.textContent = state.data.engine;
+      if (els.mobileVersionShort) {
+        var vm = /\d+\.\d+\.\d+/.exec(state.data.engine);
+        els.mobileVersionShort.textContent = vm ? vm[0] : '1.23.10';
+      }
+    }
+  }
+
+  function boot() {
+    initDomRefs();
+    initLang();
+    initColors();
+    gsInit();
+    keysInit();
+    buildSectionPanes();
+    renderSectionTabs();
+    syncThemeButton();
+    if (document.documentElement.classList.contains('sidebar-collapsed-init')) {
+      setDesktopSidebarCollapsed(true);
+    }
+    bindEvents();
+
+    fetch('./dict.json')
+      .then(function (res) {
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        return res.json();
+      })
+      .then(function (data) {
+        preprocessData(data);
+        applyEditionMode();
+        updateStaticLabelsFromStats();
+        renderSidebar();
+        recomputeAndRender();
+        applyHashFromLocation();
+        updateStickyOffsets();
+      })
+      .catch(function (err) {
+        els.resultCount.textContent = '불러오기 실패';
+        els.tableEmpty.innerHTML =
+          'dict.json 불러오기 실패 (' + esc(err && err.message ? err.message : '오류') + '). ' +
+          '로컬 웹 서버에서 열기 필요';
+        els.tableEmpty.hidden = false;
+      });
+  }
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', boot);
+  } else {
+    boot();
+  }
+})();

@@ -1,0 +1,533 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>SCR UMS Reference — SC:R 1.23.10.13515</title>
+  <link rel="icon" href="data:,">
+  <script>
+    (function () {
+      try {
+        var saved = localStorage.getItem('eud-dict-theme');
+        document.documentElement.setAttribute('data-theme', saved === 'dark' ? 'dark' : 'light');
+        if (localStorage.getItem('eud-dict-sidebar-collapsed') === '1') {
+          document.documentElement.classList.add('sidebar-collapsed-init');
+        }
+        var dw = parseInt(localStorage.getItem('eud-dict-detail-w'), 10);
+        if (dw >= 320 && dw <= 760) {
+          document.documentElement.style.setProperty('--detail-w', dw + 'px');
+        }
+      } catch (e) {}
+    })();
+  </script>
+  <link rel="stylesheet" href="./style.css">
+</head>
+<body>
+  <header class="topbar" id="topbar">
+    <div class="topbar-left">
+      <button type="button" id="sidebar-toggle" class="icon-btn tablet-only" aria-label="분류 및 구조체 목록 열기" aria-expanded="false">
+        <svg width="18" height="18" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+          <path d="M2 4h12M2 8h12M2 12h12" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>
+        </svg>
+      </button>
+      <button type="button" id="desktop-sidebar-toggle" class="icon-btn desktop-only" title="사이드바 접기/펼치기 ([)" aria-label="사이드바 접기/펼치기" aria-expanded="true">
+        <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+          <rect x="2" y="2.5" width="12" height="11" rx="1.5" stroke="currentColor" stroke-width="1.4"/>
+          <path d="M6 2.5v11" stroke="currentColor" stroke-width="1.4"/>
+        </svg>
+      </button>
+      <a href="#" id="brand-reset" class="brand-title">SCR UMS Reference</a>
+      <button type="button" id="section-switch" class="section-switch" aria-haspopup="dialog" aria-controls="section-sheet">
+        <span class="section-switch-site">SCR UMS Reference <span id="mobile-version-short" class="mono">1.23.10</span></span>
+        <span class="section-switch-name"><span id="section-switch-label">EUD Dictionary</span><span class="scope-caret" aria-hidden="true">▾</span></span>
+      </button>
+      <span id="engine-version" class="engine-badge">SC:R 1.23.10.13515</span>
+      <span id="edition-badge" class="edition-badge" hidden>내 버전</span>
+    </div>
+    <nav id="section-tabs" class="section-tabs" role="tablist" aria-label="섹션"></nav>
+    <div class="topbar-right">
+      <button type="button" id="gs-toggle" class="topbar-btn" aria-label="전체 검색">
+        <svg class="mobile-icon-only" width="17" height="17" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+          <circle cx="7" cy="7" r="4.6" stroke="currentColor" stroke-width="1.5"/>
+          <path d="M10.4 10.4l3.4 3.4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
+        </svg>
+        <span class="topbar-btn-text">검색</span>
+      </button>
+      <div class="legend-anchor">
+        <button type="button" id="legend-toggle" class="topbar-btn" aria-label="기호 범례" aria-expanded="false" aria-controls="legend-popover">
+          <svg class="mobile-icon-only" width="18" height="18" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+            <circle cx="8" cy="8" r="6.25" stroke="currentColor" stroke-width="1.5"/>
+            <path d="M6.25 6.3a1.85 1.85 0 013.45.9c0 1.15-1.7 1.45-1.7 2.55" stroke="currentColor" stroke-width="1.45" stroke-linecap="round"/>
+            <circle cx="8" cy="11.7" r="0.85" fill="currentColor"/>
+          </svg>
+          <span class="topbar-btn-text">기호 범례</span>
+        </button>
+        <div id="legend-backdrop" class="backdrop legend-backdrop" hidden></div>
+        <div id="legend-popover" class="legend-popover" role="dialog" aria-label="기호 및 배지 범례" hidden>
+          <div class="legend-mobile-head mobile-only">
+            <span class="legend-mobile-title">기호 범례</span>
+            <button type="button" id="legend-close" class="icon-btn" aria-label="기호 범례 닫기">
+              <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                <path d="M4 4l8 8M12 4l-8 8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>
+              </svg>
+            </button>
+          </div>
+          <div class="legend-content">
+            <div class="legend-section">
+              <div class="legend-heading">권한</div>
+              <dl class="legend-list legend-list-perm">
+                <dt><span class="badge badge-perm badge-perm-rw">RW</span></dt>
+                <dd>게임 값 읽기 · 쓰면 게임 반영 <span class="legend-ex">0x57F0F0 미네랄</span></dd>
+                <dt><span class="badge badge-perm badge-perm-rwc">RW*</span></dt>
+                <dd>게임 값 읽기 · 조건부 쓰기 (범위·유효값·유닛 조건 밖 무시) <span class="legend-ex">0x669E28</span></dd>
+                <dt><span class="badge badge-perm badge-perm-ro">RO</span></dt>
+                <dd>게임 값 읽기 전용 <span class="legend-ex">0x628448 화면 X</span></dd>
+                <dt><span class="badge badge-perm badge-perm-rod">RO!</span></dt>
+                <dd>게임 값 읽기 전용 · 쓰면 크래시 또는 값 파괴 <span class="legend-ex">0x6D0F14, CSprite+0x10</span></dd>
+                <dt><span class="badge badge-perm badge-perm-var">VAR</span></dt>
+                <dd data-perm-legend="VAR">게임과 분리된 저장 칸 · SetTo·Add·Subtract 정상 <span class="legend-ex">0x201000</span></dd>
+                <dt><span class="badge badge-perm badge-perm-dmy">DMY</span></dt>
+                <dd data-perm-legend="DMY">실제 필드 아님 · 게임 값 안 읽힘·안 바뀜 · 마스크 없는 Add·Subtract는 준 값으로 덮어씀 <span class="legend-ex">CImage, CBullet</span></dd>
+                <dt><span class="badge badge-perm badge-perm-fix">FIX</span></dt>
+                <dd>게임 미연결 · 고정값만 읽힘 (쓰기 무시) <span class="legend-ex">0x668AA0</span></dd>
+                <dt><span class="badge badge-perm badge-perm-na">N/A</span></dt>
+                <dd>SC:R 미지원 (접근 불가 · EUD 오류)</dd>
+              </dl>
+            </div>
+            <div class="legend-section">
+              <div class="legend-heading"><span class="legend-v-only">V (SC:R 실기 확인) · </span>동기화</div>
+              <dl class="legend-list">
+                <dt class="legend-v-only"><span class="badge badge-v">r</span></dt><dd class="legend-v-only">읽기 확인 (Read)</dd>
+                <dt class="legend-v-only"><span class="badge badge-v">w</span></dt><dd class="legend-v-only">쓰기 확인 (Write)</dd>
+                <dt class="legend-v-only"><span class="badge badge-v badge-v-strong">e</span></dt><dd class="legend-v-only">게임 효과 확인 (Effect)</dd>
+                <dt><span class="badge badge-l-same">공통</span></dt><dd>모든 참가자 공통 값</dd>
+                <dt><span class="badge badge-l-local">로컬</span></dt><dd>PC별로 다른 값</dd>
+              </dl>
+            </div>
+            <div class="legend-section">
+              <div class="legend-heading">포인터 · <span class="legend-full-only">EUDDB 비교 · </span>주의 배지</div>
+              <div class="legend-badges-grid">
+                <span class="swatch-item"><span class="ptr-pill ptr-obj">→CUnit</span>객체 포인터</span>
+                <span class="swatch-item"><span class="ptr-pill ptr-data">ptr</span>데이터 포인터</span>
+                <span class="swatch-item"><span class="ptr-pill ptr-dyn">ptr·동적</span>동적 힙</span>
+                <span class="swatch-item legend-full-only"><span class="diff-pill diff-scr-only">EUDDB 없음</span>SC:R 지원표에만 있음</span>
+                <span class="swatch-item legend-full-only"><span class="diff-pill diff-upgraded">EUDDB 교정</span>옛 미지원→작동</span>
+                <span class="swatch-item legend-full-only"><span class="diff-pill diff-euddb-only">SC:R 미지원</span>EUDDB 전용</span>
+                <span class="swatch-item legend-full-only"><span class="non-engine-pill">더미</span>게임 미연결 더미·가상 주소</span>
+                <span class="swatch-item"><span class="warn-pill warn-pill-bug">SC:R 버그</span>SC:R 버그</span>
+                <span class="swatch-item"><span class="warn-pill warn-pill-align">포인터 정렬</span>4B 정렬 주의</span>
+                <span class="swatch-item"><span class="warn-pill">쓰기 금지</span>쓰면 게임이 튕기거나 값이 깨짐</span>
+              </div>
+            </div>
+            <div class="legend-section">
+              <div class="legend-heading">행 배경색</div>
+              <div class="legend-swatches">
+                <span class="swatch-item"><i class="swatch swatch-named"></i>기본</span>
+                <span class="swatch-item"><i class="swatch swatch-eud-internal"></i>가상·더미</span>
+                <span class="swatch-item"><i class="swatch swatch-undefined"></i>빈 공간</span>
+                <span class="swatch-item"><i class="swatch swatch-unknown"></i>용도 미상</span>
+                <span class="swatch-item"><i class="swatch swatch-unsupported"></i>SC:R 미지원</span>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+      <button type="button" id="lang-toggle" class="topbar-btn lang-toggle" aria-label="언어 전환" aria-pressed="false"><span class="lang-half on" data-lang="ko">Kor</span><span class="lang-sep" aria-hidden="true">/</span><span class="lang-half" data-lang="en">Eng</span></button>
+      <button type="button" id="theme-toggle" class="topbar-btn" aria-label="테마 전환">
+        <svg id="theme-icon-moon" class="mobile-icon-only" width="17" height="17" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+          <path d="M13.2 10.1A5.8 5.8 0 015.9 2.8a5.8 5.8 0 107.3 7.3z" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/>
+        </svg>
+        <svg id="theme-icon-sun" class="mobile-icon-only" width="17" height="17" viewBox="0 0 16 16" fill="none" aria-hidden="true" hidden>
+          <circle cx="8" cy="8" r="3" stroke="currentColor" stroke-width="1.5"/>
+          <path d="M8 1.5v1.6M8 12.9v1.6M1.5 8h1.6M12.9 8h1.6M3.4 3.4l1.1 1.1M11.5 11.5l1.1 1.1M12.6 3.4l-1.1 1.1M4.5 11.5l-1.1 1.1" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/>
+        </svg>
+        <span id="theme-label" class="topbar-btn-text">다크</span>
+      </button>
+    </div>
+  </header>
+
+  <div class="app-shell" id="section-dict" data-section="dict">
+    <div id="sidebar-backdrop" class="backdrop" hidden></div>
+    <aside id="sidebar" class="sidebar" aria-label="구조체, DAT 표 및 분류 탐색">
+      <div class="sidebar-mobile-head mobile-only">
+        <span>구조체 · DAT 표 · 분류</span>
+        <button type="button" id="sidebar-close" class="icon-btn" aria-label="목록 닫기">
+          <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+            <path d="M4 4l8 8M12 4l-8 8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>
+          </svg>
+        </button>
+      </div>
+      <nav class="sidebar-nav">
+        <div class="nav-group">
+          <button type="button" id="nav-all" class="nav-item active" data-nav-type="all">
+            <span class="nav-label">전체</span>
+            <span id="nav-all-count" class="nav-count">0</span>
+          </button>
+        </div>
+        <div class="nav-section">
+          <div class="nav-section-title">구조체</div>
+          <div id="nav-structs" class="nav-list"></div>
+        </div>
+        <div class="nav-section" id="nav-dats-section">
+          <div class="nav-section-title">DAT 표</div>
+          <div id="nav-dats" class="nav-list"></div>
+        </div>
+        <div class="nav-section">
+          <div class="nav-section-title">분류</div>
+          <div id="nav-groups" class="nav-list"></div>
+        </div>
+      </nav>
+      <div class="sidebar-footer mobile-only">
+        <span id="sidebar-engine-version" class="engine-badge">SC:R 1.23.10.13515</span>
+      </div>
+    </aside>
+
+    <main class="workspace" id="workspace">
+      <div class="controls-bar" id="controls-bar">
+        <div class="search-row" id="search-row">
+          <div class="search-box">
+            <svg class="search-icon" width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+              <circle cx="7" cy="7" r="4.75" stroke="currentColor" stroke-width="1.5"/>
+              <path d="M10.6 10.6L14 14" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
+            </svg>
+            <input
+              type="search"
+              id="search-input"
+              class="search-input"
+              placeholder="주소 · EPD · 이름 검색"
+              autocomplete="off"
+              spellcheck="false"
+              aria-label="주소, EPD, 이름 검색"
+            >
+            <button type="button" id="search-clear" class="search-clear" aria-label="검색어 지우기" hidden>&times;</button>
+            <kbd class="search-kbd" aria-hidden="true">/</kbd>
+          </div>
+          <button type="button" id="filter-modal-open" class="compact-btn filter-open-btn" aria-label="상세 필터 열기" aria-haspopup="dialog" aria-controls="filter-modal">
+            <svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+              <path d="M2 3.5h12M4 8h8M6.5 12.5h3" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
+            </svg>
+            <span class="filter-btn-label">필터</span>
+            <span id="filter-badge" class="filter-badge" hidden>0</span>
+          </button>
+          <span id="result-count" class="result-count">불러오는 중...</span>
+          <button type="button" id="scroll-top-btn" class="inline-top-btn" title="맨 위로" aria-label="맨 위로 이동" hidden>
+            <svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+              <path d="M8 12.5V3.5M4 7.2L8 3.2l4 4" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
+            </svg>
+          </button>
+        </div>
+
+        <div id="mobile-scope-bar" class="mobile-scope-bar" aria-label="탐색 범위 및 정렬">
+          <div class="mobile-scope-left">
+            <button type="button" id="mobile-scope-back" class="mobile-scope-back" aria-label="전체 사전으로 돌아가기" hidden>‹ 전체</button>
+            <span id="mobile-scope-slash" class="mobile-scope-slash" aria-hidden="true" hidden>/</span>
+            <button type="button" id="mobile-scope-btn" class="mobile-scope-btn" aria-haspopup="dialog" aria-controls="scope-sheet">
+              <span id="mobile-scope-label" class="mobile-scope-label">전체</span>
+              <span id="mobile-scope-count" class="mobile-scope-count mono"></span>
+              <span class="scope-caret" aria-hidden="true">▾</span>
+            </button>
+          </div>
+          <div class="mobile-scope-right">
+            <div id="mobile-view-seg" class="segmented mobile-view-seg" role="tablist" aria-label="구조체 보기 전환" hidden>
+              <button type="button" class="segmented-btn active" data-view="table" role="tab" aria-selected="true">표</button>
+              <button type="button" class="segmented-btn" data-view="bytemap" role="tab" aria-selected="false">배치도</button>
+            </div>
+            <button type="button" id="mobile-ctx-info-btn" class="mobile-ctx-info-btn" aria-label="구조체 정보 보기" aria-expanded="false" hidden>
+              <svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                <circle cx="8" cy="8" r="6.25" stroke="currentColor" stroke-width="1.45"/>
+                <path d="M8 7.2v3.6" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
+                <circle cx="8" cy="4.9" r="0.85" fill="currentColor"/>
+              </svg>
+            </button>
+            <button type="button" id="mobile-sort-btn" class="mobile-sort-btn" aria-label="정렬 기준 변경">주소 ▲</button>
+            <button type="button" id="mobile-scroll-top-btn" class="mobile-top-btn" title="맨 위로" aria-label="맨 위로 이동" hidden>
+              <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                <path d="M8 12.5V3.5M4 7.2L8 3.2l4 4" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
+              </svg>
+            </button>
+          </div>
+        </div>
+
+        <div id="controls-sub" class="controls-sub" hidden>
+          <div id="mobile-ctx-drawer" class="mobile-ctx-drawer" hidden></div>
+          <div id="calc-strip" class="calc-strip" hidden></div>
+          <div id="active-chips" class="active-chips" hidden></div>
+        </div>
+      </div>
+
+      <div id="context-bar" class="context-bar" hidden></div>
+
+      <div id="bytemap-section" class="bytemap-section" hidden></div>
+
+      <div id="table-section" class="table-section">
+        <div id="status-banner" class="status-banner" hidden></div>
+        <div class="table-wrap">
+          <table class="addr-table" id="addr-table">
+            <thead>
+              <tr>
+                <th class="col-addr">
+                  <button type="button" class="sort-btn active" data-sort="addr" aria-label="주소순 정렬">
+                    <span>주소</span><span class="sort-ind" aria-hidden="true"></span>
+                  </button>
+                </th>
+                <th class="col-size">
+                  <button type="button" class="sort-btn" data-sort="size" aria-label="크기순 정렬">
+                    <span>크기</span><span class="sort-ind" aria-hidden="true"></span>
+                  </button>
+                </th>
+                <th class="col-name">
+                  <button type="button" class="sort-btn" data-sort="name" aria-label="이름순 정렬">
+                    <span>이름</span><span class="sort-ind" aria-hidden="true"></span>
+                  </button>
+                </th>
+                <th class="col-group">
+                  <button type="button" class="sort-btn" data-sort="group" aria-label="유형순 정렬">
+                    <span>유형</span><span class="sort-ind" aria-hidden="true"></span>
+                  </button>
+                </th>
+                <th class="col-perm">
+                  <button type="button" class="sort-btn sort-btn-center" data-sort="perm" aria-label="권한순 정렬">
+                    <span>권한</span><span class="sort-ind" aria-hidden="true"></span>
+                  </button>
+                </th>
+                <th class="col-v">
+                  <button type="button" class="sort-btn sort-btn-center" data-sort="v" aria-label="검증 상태순 정렬">
+                    <span>V</span><span class="sort-ind" aria-hidden="true"></span>
+                  </button>
+                </th>
+              </tr>
+            </thead>
+            <tbody id="table-body"></tbody>
+          </table>
+        </div>
+        <div id="table-empty" class="empty-state" hidden></div>
+        <div id="load-more-bar" class="load-more-bar" hidden>
+          <span id="load-more-status" class="muted"></span>
+          <button type="button" id="load-more-btn" class="compact-btn">더 보기</button>
+        </div>
+        <div id="scroll-sentinel" class="scroll-sentinel" aria-hidden="true"></div>
+      </div>
+    </main>
+
+    <div id="detail-backdrop" class="backdrop detail-backdrop" hidden></div>
+    <aside id="detail-panel" class="detail-panel" aria-label="주소 상세 정보" hidden>
+      <div id="detail-resizer" class="detail-resizer" role="separator" aria-orientation="vertical" aria-label="상세 패널 폭 조절"></div>
+      <div class="detail-header">
+        <div class="detail-nav desktop-detail-nav">
+          <button type="button" id="detail-prev" class="icon-btn" title="이전 행 (↑)" aria-label="이전 행">
+            <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+              <path d="M4 10l4-4 4 4" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+            </svg>
+          </button>
+          <button type="button" id="detail-next" class="icon-btn" title="다음 행 (↓)" aria-label="다음 행">
+            <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+              <path d="M4 6l4 4 4-4" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+            </svg>
+          </button>
+          <span id="detail-pos" class="detail-pos"></span>
+        </div>
+        <button type="button" id="detail-back" class="detail-back-btn mobile-only" aria-label="목록으로 돌아가기">
+          <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+            <path d="M10 3.5L5.5 8 10 12.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+          </svg>
+          <span>목록</span>
+        </button>
+        <div id="detail-mobile-pager" class="detail-mobile-pager mobile-only">
+          <button type="button" id="detail-m-prev" class="detail-pager-btn" aria-label="이전 행">◀</button>
+          <span id="detail-m-pos" class="detail-pager-pos mono"></span>
+          <button type="button" id="detail-m-next" class="detail-pager-btn" aria-label="다음 행">▶</button>
+        </div>
+        <button type="button" id="detail-close" class="icon-btn desktop-detail-close" title="닫기 (Esc)" aria-label="상세 패널 닫기">
+          <svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+            <path d="M4 4l8 8M12 4l-8 8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>
+          </svg>
+        </button>
+      </div>
+      <div id="detail-body" class="detail-body"></div>
+    </aside>
+  </div>
+
+  <!-- Mobile Section Sheet (<= 720px): the header's section name opens it -->
+  <div id="section-sheet" class="modal-overlay section-sheet-overlay" hidden>
+    <div class="modal-dialog section-sheet-dialog" role="dialog" aria-modal="true" aria-labelledby="section-sheet-title">
+      <div class="modal-head">
+        <h2 id="section-sheet-title" class="modal-title">SCR UMS Reference</h2>
+        <button type="button" id="section-sheet-close" class="icon-btn" aria-label="닫기">
+          <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+            <path d="M4 4l8 8M12 4l-8 8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>
+          </svg>
+        </button>
+      </div>
+      <div class="section-sheet-body" id="section-sheet-body"></div>
+    </div>
+  </div>
+
+  <!-- DAT Table Sheet (<= 720px): the table button in the DAT filter bar opens it -->
+  <div id="dat-sheet" class="modal-overlay section-sheet-overlay" hidden>
+    <div class="modal-dialog section-sheet-dialog" role="dialog" aria-modal="true" aria-labelledby="dat-sheet-title">
+      <div class="modal-head">
+        <h2 id="dat-sheet-title" class="modal-title">표</h2>
+        <button type="button" id="dat-sheet-close" class="icon-btn" aria-label="닫기">
+          <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+            <path d="M4 4l8 8M12 4l-8 8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>
+          </svg>
+        </button>
+      </div>
+      <div class="section-sheet-body" id="dat-sheet-body"></div>
+    </div>
+  </div>
+
+  <!-- Mobile Unified Scope Picker Bottom Sheet (< 640px) -->
+  <div id="scope-sheet" class="modal-overlay scope-sheet-overlay" hidden>
+    <div class="modal-dialog scope-sheet-dialog" role="dialog" aria-modal="true" aria-labelledby="scope-sheet-title">
+      <div class="modal-head">
+        <h2 id="scope-sheet-title" class="modal-title">탐색 범위</h2>
+        <button type="button" id="scope-sheet-close" class="icon-btn" aria-label="탐색 범위 닫기">
+          <svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+            <path d="M4 4l8 8M12 4l-8 8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>
+          </svg>
+        </button>
+      </div>
+      <div class="modal-body scope-sheet-body" id="scope-sheet-body"></div>
+    </div>
+  </div>
+
+  <!-- Filter Modal (Desktop Dialog / Mobile Bottom Sheet) -->
+  <div id="filter-modal" class="modal-overlay" hidden>
+    <div class="modal-dialog" role="dialog" aria-modal="true" aria-labelledby="filter-modal-title">
+      <div class="modal-head">
+        <h2 id="filter-modal-title" class="modal-title">상세 필터</h2>
+        <button type="button" id="filter-modal-close" class="icon-btn" aria-label="필터 창 닫기">
+          <svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+            <path d="M4 4l8 8M12 4l-8 8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>
+          </svg>
+        </button>
+      </div>
+      <div class="modal-body" id="filter-modal-body">
+        <!-- ① 종류 (전체 + 복수 선택) -->
+        <div class="modal-sec">
+          <div class="modal-sec-title">종류 <span class="modal-sec-sub">복수 선택</span></div>
+          <div class="modal-opts" data-filter-group="cats">
+            <button type="button" class="m-pill" data-val="__all__"><span>전체</span><span class="m-cnt"></span></button>
+            <button type="button" class="m-pill" data-val="game"><span>기본</span><span class="m-cnt"></span></button>
+            <button type="button" class="m-pill" data-val="non-engine"><span>가상·더미</span><span class="m-cnt"></span></button>
+            <button type="button" class="m-pill" data-val="undefined"><span>빈 공간</span><span class="m-cnt"></span></button>
+            <button type="button" class="m-pill" data-val="unsupported"><span>SC:R 미지원</span><span class="m-cnt"></span></button>
+          </div>
+        </div>
+
+        <!-- ② 권한 (복수 선택) -->
+        <div class="modal-sec">
+          <div class="modal-sec-title">권한 <span class="modal-sec-sub">복수 선택</span></div>
+          <div class="modal-opts" data-filter-group="perms">
+            <button type="button" class="m-pill" data-val="RW"><span>RW (자유 쓰기)</span><span class="m-cnt"></span></button>
+            <button type="button" class="m-pill" data-val="RW*"><span>RW* (조건부 쓰기)</span><span class="m-cnt"></span></button>
+            <button type="button" class="m-pill" data-val="RO"><span>RO (읽기 전용)</span><span class="m-cnt"></span></button>
+            <button type="button" class="m-pill" data-val="VAR"><span>VAR (변수 저장 가능)</span><span class="m-cnt"></span></button>
+            <button type="button" class="m-pill" data-val="DMY"><span>DMY (실제 필드 아님)</span><span class="m-cnt"></span></button>
+            <button type="button" class="m-pill" data-val="FIX"><span>FIX (고정값)</span><span class="m-cnt"></span></button>
+            <button type="button" class="m-pill" data-val="N/A"><span>N/A (미지원)</span><span class="m-cnt"></span></button>
+          </div>
+        </div>
+
+        <!-- ③ 특성 -->
+        <div class="modal-sec">
+          <div class="modal-sec-title">특성</div>
+          <div class="modal-opts" data-filter-group="feats">
+            <button type="button" class="m-pill" data-val="storageOnly"><span>변수 저장용 (초기값 0)</span><span class="m-cnt"></span></button>
+            <button type="button" class="m-pill" data-val="cautionOnly" title="크래시 · SC:R 버그 · 포인터 정렬"><span>주의·위험</span><span class="m-cnt"></span></button>
+            <button type="button" class="m-pill" id="feat-effect-only" data-val="effectOnly"><span>게임 효과 확인 (e)</span><span class="m-cnt"></span></button>
+            <button type="button" class="m-pill" id="feat-dyn-only" data-val="dynOnly"><span>관측 중 값 변동 (실측)</span><span class="m-cnt"></span></button>
+            <button type="button" class="m-pill" id="feat-unverified-only" data-val="unverifiedOnly" hidden><span>실측 대기 있음</span><span class="m-cnt"></span></button>
+          </div>
+
+          <div class="modal-sub-group">
+            <div class="modal-sub-label">포인터</div>
+            <div class="modal-opts" data-filter-group="ptr">
+              <button type="button" class="m-pill" data-val="all"><span>전체</span><span class="m-cnt"></span></button>
+              <button type="button" class="m-pill" data-val="any"><span>포인터 전체</span><span class="m-cnt"></span></button>
+              <button type="button" class="m-pill" data-val="object"><span>객체 (→구조체)</span><span class="m-cnt"></span></button>
+              <button type="button" class="m-pill" data-val="data"><span>데이터 (ptr)</span><span class="m-cnt"></span></button>
+              <button type="button" class="m-pill" data-val="dyn"><span>동적 힙</span><span class="m-cnt"></span></button>
+            </div>
+          </div>
+
+          <div class="modal-sub-group">
+            <div class="modal-sub-label">최소 크기</div>
+            <div class="modal-opts" data-filter-group="minSize">
+              <button type="button" class="m-pill" data-val="0"><span>전체</span><span class="m-cnt"></span></button>
+              <button type="button" class="m-pill" data-val="4"><span>4B+</span><span class="m-cnt"></span></button>
+              <button type="button" class="m-pill" data-val="64"><span>64B+</span><span class="m-cnt"></span></button>
+              <button type="button" class="m-pill" data-val="256"><span>256B+</span><span class="m-cnt"></span></button>
+              <button type="button" class="m-pill" data-val="1024"><span>1KB+</span><span class="m-cnt"></span></button>
+            </div>
+          </div>
+
+          <div class="modal-sub-group">
+            <div class="modal-sub-label">동기화<span class="legend-full-only"> <span class="modal-sec-sub">확인된 항목만</span></span></div>
+            <div class="modal-opts" data-filter-group="sync">
+              <button type="button" class="m-pill" data-val="all"><span>전체</span><span class="m-cnt"></span></button>
+              <button type="button" class="m-pill" data-val="local"><span>로컬 (PC별 다름)</span><span class="m-cnt"></span></button>
+              <button type="button" class="m-pill" data-val="same"><span>공통<span class="legend-full-only"> (확인됨)</span></span><span class="m-cnt"></span></button>
+            </div>
+          </div>
+        </div>
+
+        <!-- ④ EUDDB 비교 (접이식, 기본 접힘) -->
+        <details class="modal-details" id="modal-euddb-details">
+          <summary class="modal-details-summary">
+            <span>EUDDB 비교</span>
+            <span id="modal-euddb-active-tag" class="modal-euddb-tag" hidden></span>
+          </summary>
+          <div class="modal-details-body">
+            <div class="modal-opts" data-filter-group="euddb">
+              <button type="button" class="m-pill" data-val="all"><span>전체</span><span class="m-cnt"></span></button>
+              <button type="button" class="m-pill" data-val="both"><span>둘 다 있음</span><span class="m-cnt"></span></button>
+              <button type="button" class="m-pill" data-val="scr-only"><span>EUDDB 없음</span><span class="m-cnt"></span></button>
+              <button type="button" class="m-pill" data-val="upgraded"><span>EUDDB 교정</span><span class="m-cnt"></span></button>
+              <button type="button" class="m-pill" data-val="euddb-only"><span>SC:R 미지원 (EUDDB 전용)</span><span class="m-cnt"></span></button>
+            </div>
+            <p id="modal-euddb-hint" class="modal-hint" hidden></p>
+          </div>
+        </details>
+      </div>
+      <div class="modal-foot">
+        <span id="modal-match-count" class="modal-match-count mono">일치 0건</span>
+        <div class="modal-foot-btns">
+          <button type="button" id="filter-modal-reset" class="compact-btn">필터 초기화</button>
+          <button type="button" id="filter-modal-apply" class="compact-btn primary-btn">적용</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Common Lookup Modal (Desktop Dialog / Mobile Bottom Sheet <=720px) -->
+  <div id="common-modal" class="modal-overlay u-modal-overlay" hidden>
+    <div id="common-modal-dialog" class="modal-dialog u-modal-dialog" role="dialog" aria-modal="true" aria-labelledby="common-modal-title">
+      <div class="u-modal-head">
+        <div class="u-modal-head-main">
+          <button type="button" id="common-modal-back" class="u-modal-back" hidden></button>
+          <div class="u-modal-title-row">
+            <h2 id="common-modal-title" class="u-modal-title"></h2>
+            <span id="common-modal-badge" class="u-modal-badge"></span>
+            <span id="common-modal-meta" class="u-modal-meta mono"></span>
+          </div>
+          <div id="common-modal-subtitle" class="u-modal-subtitle" hidden></div>
+        </div>
+        <button type="button" id="common-modal-close" class="icon-btn" aria-label="닫기">
+          <svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+            <path d="M4 4l8 8M12 4l-8 8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>
+          </svg>
+        </button>
+      </div>
+      <div id="common-modal-toolbar" class="u-modal-toolbar" hidden></div>
+      <div id="common-modal-body" class="u-modal-body"></div>
+      <div id="common-modal-footer" class="u-modal-footer" hidden></div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+
+  <script src="./app.js" defer></script>
+</body>
+</html>
