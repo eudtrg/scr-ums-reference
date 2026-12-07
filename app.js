@@ -3884,6 +3884,7 @@
     if (!els.sectionTabs) return;
     var cur = getSection(state.section) || SECTIONS[0];
     if (els.sectionSwitchLabel) els.sectionSwitchLabel.textContent = cur.label;
+    if (els.sectionMenuLabel) els.sectionMenuLabel.textContent = cur.label;
     // One section (the dictionary) = no tab row at all
     var single = SECTIONS.length < 2;
     document.documentElement.classList.toggle('no-section-tabs', single);
@@ -3958,6 +3959,52 @@
     var reuse = Boolean(top && top.type === 'section' && top.pushed);
     closeOverlayDirect('section', false);
     openSectionFromTab(id, reuse);
+  }
+
+  // v3.26.2 narrow-PC section dropdown (721..1119px): button under topbar, attached menu in SECTIONS order
+  function renderSectionMenu() {
+    if (!els.sectionMenu) return;
+    var html = '';
+    for (var i = 0; i < SECTIONS.length; i++) {
+      var sec = SECTIONS[i];
+      var on = state.section === sec.id;
+      html +=
+        '<button type="button" class="section-menu-item' + (on ? ' active' : '') + '" role="menuitemradio"' +
+        ' aria-checked="' + (on ? 'true' : 'false') + '" data-pick-section="' + esc(sec.id) + '">' +
+          '<span class="section-menu-item-label">' + esc(sec.label) + '</span>' +
+          (on
+            ? '<svg class="section-menu-check" width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">' +
+                '<path d="M3.2 8.4l3.1 3.1 6.5-6.8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>' +
+              '</svg>'
+            : '') +
+        '</button>';
+    }
+    els.sectionMenu.innerHTML = html;
+  }
+
+  function openSectionMenu(focusLast) {
+    if (!els.sectionMenu || !els.sectionMenuBtn) return;
+    if (els.legendPopover && !els.legendPopover.hidden) closeLegend();
+    renderSectionMenu();
+    els.sectionMenu.hidden = false;
+    els.sectionMenuBtn.setAttribute('aria-expanded', 'true');
+    var items = els.sectionMenu.querySelectorAll('.section-menu-item');
+    var target = focusLast
+      ? items[items.length - 1]
+      : (els.sectionMenu.querySelector('.section-menu-item.active') || items[0]);
+    if (target) target.focus();
+  }
+
+  function closeSectionMenu(restore) {
+    if (!els.sectionMenu || els.sectionMenu.hidden) return;
+    els.sectionMenu.hidden = true;
+    if (els.sectionMenuBtn) els.sectionMenuBtn.setAttribute('aria-expanded', 'false');
+    if (restore) restoreFocus(els.sectionMenuBtn);
+  }
+
+  function pickSectionFromMenu(id, restore) {
+    closeSectionMenu(restore);
+    openSectionFromTab(id);
   }
 
   function buildSectionPanes() {
@@ -4037,6 +4084,7 @@
   function setSection(id, opts) {
     var options = opts || {};
     var sec = getSection(id) || SECTIONS[0];
+    if (els.sectionMenu && !els.sectionMenu.hidden) closeSectionMenu(false);
     if (sec.id !== 'dict') {
       if (!els.detailPanel.hidden) {
         closeOverlayDirect('detail', false);
@@ -9360,6 +9408,7 @@
   }
 
   function openLegend() {
+    if (els.sectionMenu && !els.sectionMenu.hidden) closeSectionMenu(false);
     els.legendPopover.hidden = false;
     els.legendToggle.setAttribute('aria-expanded', 'true');
     if (isMobileLayout()) {
@@ -9418,6 +9467,9 @@
     document.addEventListener('click', function (e) {
       if (!els.legendPopover.hidden && !isMobileLayout() && !els.legendPopover.contains(e.target) && !els.legendToggle.contains(e.target)) {
         closeLegend();
+      }
+      if (els.sectionMenu && !els.sectionMenu.hidden && !els.sectionMenu.contains(e.target) && !els.sectionMenuBtn.contains(e.target)) {
+        closeSectionMenu(false);
       }
     });
 
@@ -9505,6 +9557,35 @@
         }
         var pick = e.target.closest('[data-pick-section]');
         if (pick) pickSectionFromSheet(pick.getAttribute('data-pick-section'));
+      });
+    }
+
+    // Narrow-PC section dropdown (721..1119px)
+    if (els.sectionMenuBtn) {
+      els.sectionMenuBtn.addEventListener('click', function () {
+        if (els.sectionMenu && els.sectionMenu.hidden) openSectionMenu(false);
+        else closeSectionMenu(false);
+      });
+      els.sectionMenuBtn.addEventListener('keydown', function (e) {
+        if (!els.sectionMenu || !els.sectionMenu.hidden) return;
+        if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+          e.preventDefault();
+          e.stopPropagation();
+          openSectionMenu(e.key === 'ArrowUp');
+        }
+      });
+    }
+    if (els.sectionMenu) {
+      els.sectionMenu.addEventListener('click', function (e) {
+        var pick = e.target.closest('[data-pick-section]');
+        if (pick) pickSectionFromMenu(pick.getAttribute('data-pick-section'), e.detail === 0);
+      });
+    }
+    if (els.sectionMenuWrap) {
+      els.sectionMenuWrap.addEventListener('focusout', function (e) {
+        if (els.sectionMenu && !els.sectionMenu.hidden && e.relatedTarget && !els.sectionMenuWrap.contains(e.relatedTarget)) {
+          closeSectionMenu(false);
+        }
       });
     }
 
@@ -10041,6 +10122,7 @@
       // v3.24: Ctrl+K (⌘K) opens 전체 검색 in every section
       if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && (e.key === 'k' || e.key === 'K')) {
         e.preventDefault();
+        if (els.sectionMenu && !els.sectionMenu.hidden) closeSectionMenu(false);
         gsOpen(document.activeElement);
         return;
       }
@@ -10108,6 +10190,28 @@
         if (e.key === 'Escape') {
           e.preventDefault();
           closeDatSheet();
+          return;
+        }
+        return;
+      }
+
+      if (els.sectionMenu && !els.sectionMenu.hidden) {
+        if (e.key === 'Escape') {
+          e.preventDefault();
+          closeSectionMenu(true);
+          return;
+        }
+        if (e.key === 'ArrowDown' || e.key === 'ArrowUp' || e.key === 'Home' || e.key === 'End') {
+          e.preventDefault();
+          var smItems = Array.prototype.slice.call(els.sectionMenu.querySelectorAll('.section-menu-item'));
+          if (smItems.length) {
+            var smIdx = smItems.indexOf(document.activeElement);
+            var smNext = e.key === 'Home' ? 0
+              : e.key === 'End' ? smItems.length - 1
+              : e.key === 'ArrowDown' ? (smIdx < 0 ? 0 : (smIdx + 1) % smItems.length)
+              : (smIdx <= 0 ? smItems.length - 1 : smIdx - 1);
+            smItems[smNext].focus();
+          }
           return;
         }
         return;
@@ -10243,6 +10347,9 @@
       if (state.section === 'iscript' && trgIsCompact() !== state.isc.compact) renderSection(getSection('iscript'));
       if (state.section === 'ai' && trgIsCompact() !== state.ai.compact) renderSection(getSection('ai'));
       syncLayoutClasses();
+      if (els.sectionMenu && !els.sectionMenu.hidden && (!els.sectionMenuBtn || els.sectionMenuBtn.offsetParent === null)) {
+        closeSectionMenu(false);
+      }
       positionLegendPopover();
       updateStickyOffsets();
       if (!isDetailOverlay()) {
@@ -10435,6 +10542,10 @@
 
     els.contextBar = $('context-bar');
     els.sectionTabs = $('section-tabs');
+    els.sectionMenuWrap = $('section-menu-wrap');
+    els.sectionMenuBtn = $('section-menu-btn');
+    els.sectionMenuLabel = $('section-menu-label');
+    els.sectionMenu = $('section-menu');
     els.sectionSwitch = $('section-switch');
     els.sectionSwitchLabel = $('section-switch-label');
     els.sectionSheet = $('section-sheet');
