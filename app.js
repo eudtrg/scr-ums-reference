@@ -10496,7 +10496,7 @@
           '<div class="legend-heading">표시</div>' +
           '<dl class="legend-list legend-list-auto">' +
             '<dt>' + chkMark({ skip: true }) + '</dt>' +
-            '<dd>맵 파일에 있어도 게임이 읽지 않는 구역</dd>' +
+            '<dd>맵 파일에 있어도 게임이 읽지 않는 구역. 값이 달라도 게임에서는 같고, 맵 편집기가 씀</dd>' +
           '</dl>' +
         '</div>'
       );
