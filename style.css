@@ -676,14 +676,6 @@ button.dl-btn {
   text-align: left;
 }
 
-.dat-order-note {
-  margin: 6px 2px 0;
-  font-size: 12px;
-  line-height: 1.5;
-  color: var(--text-muted);
-}
-
-.dat-order-note + .detail-section,
 .dat-order + .detail-section {
   margin-top: 14px;
 }
@@ -775,10 +767,6 @@ button.dl-btn {
 
   .section-bar .section-filter {
     flex: 1 1 auto;
-  }
-
-  body[data-section]:not([data-section="dict"]) #legend-toggle {
-    display: none;
   }
 }
 
@@ -940,7 +928,7 @@ html[lang="en"] .gs-sub {
 }
 
 /* v3.26.1 legend popover (PC): align right edge to the topbar button row, match title left inset to content */
-@media (min-width: 640px) {
+@media (min-width: 721px) {
   .topbar-right {
     position: relative;
   }
@@ -961,7 +949,7 @@ html[lang="en"] .gs-sub {
 }
 
 /* v3.26.1 PC icon-only legend and theme buttons (keep 검색 and Kor Eng as text) */
-@media (min-width: 640px) {
+@media (min-width: 721px) {
   #legend-toggle,
   #theme-toggle {
     width: 28px;
@@ -1097,7 +1085,7 @@ html[lang="en"] .dat-col-modal .u-modal-subtitle {
   max-height: calc(100dvh - var(--topbar-h) - var(--section-bar-h) - var(--xsec-back-h, 0px) - 12px);
 }
 
-@media (max-width: 639px) {
+@media (max-width: 720px) {
   .workspace > .xsec-back-bar {
     padding: 0 10px;
   }
@@ -2265,8 +2253,8 @@ html[lang="en"] .legend-list {
   color: var(--text-secondary);
 }
 
-body[data-section]:not([data-section="dict"]) #sidebar-toggle,
-body[data-section="chk"] #desktop-sidebar-toggle,
+body[data-section="tbl"] #sidebar-toggle,
+body[data-section="download"] #sidebar-toggle,
 body[data-section="tbl"] #desktop-sidebar-toggle,
 body[data-section="download"] #desktop-sidebar-toggle {
   visibility: hidden !important;
@@ -2328,7 +2316,7 @@ body[data-section="download"] #desktop-sidebar-toggle {
 
 @media (hover: hover) {
   .trg-table tbody tr:hover td {
-    background: var(--surface-hover);
+    background: var(--row-named-hover);
   }
 }
 
@@ -2406,17 +2394,6 @@ body[data-section="download"] #desktop-sidebar-toggle {
   overflow: hidden;
 }
 
-.trg-aside-head {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 10px;
-  padding: 12px 14px 10px;
-  background: var(--surface-subtle);
-  border-bottom: 1px solid var(--border);
-  flex-shrink: 0;
-}
-
 .trg-detail-title {
   margin: 0;
   font-size: 15px;
@@ -2425,7 +2402,6 @@ body[data-section="download"] #desktop-sidebar-toggle {
   color: var(--text);
 }
 
-.trg-aside-head .trg-ko,
 .u-modal-subtitle .trg-ko {
   margin-top: 2px;
   font-size: 13px;
@@ -2549,6 +2525,7 @@ body[data-section="download"] #desktop-sidebar-toggle {
 
 .trg-caution {
   background: var(--badge-cond-bg);
+  box-shadow: inset 3px 0 0 var(--warn-amber-accent);
 }
 
 .trg-link {
@@ -2635,60 +2612,7 @@ body[data-section="download"] #desktop-sidebar-toggle {
   color: var(--text-muted);
 }
 
-/* DAT section: filter + table picker (sheet button <= 720px, toggle above), list, detail (Triggers parts) */
-.dat-pick {
-  display: none;
-  align-items: center;
-  gap: 5px;
-  padding: 0 12px;
-  border: 1px solid var(--border-strong);
-  border-radius: 4px;
-  background: var(--surface);
-  color: var(--text);
-  white-space: nowrap;
-  cursor: pointer;
-}
-
-.dat-pick-name {
-  font-weight: 700;
-}
-
-.dat-pick .mono {
-  font-size: 12px;
-  color: var(--text-muted);
-}
-
-.section-pane[data-section="dat"] .section-bar-extra {
-  display: flex;
-  justify-content: flex-end;
-  min-width: 0;
-}
-
-.dat-seg {
-  flex-shrink: 1;
-  min-width: 0;
-  max-width: 100%;
-  overflow-x: auto;
-  scrollbar-width: none;
-}
-
-.dat-seg .segmented-btn {
-  flex-shrink: 0;
-}
-
-.section-pane[data-section="dat"] .section-filter-wrap {
-  flex: 0 1 260px;
-  min-width: 120px;
-}
-
-.section-pane[data-section="dat"] .section-filter {
-  width: 100%;
-}
-
-.dat-seg::-webkit-scrollbar {
-  display: none;
-}
-
+/* DAT section: list, detail (Triggers parts); scope picker shares .mobile-scope-bar and #dat-sheet */
 .dat-table .dat-num {
   width: 1%;
   text-align: right;
@@ -3064,14 +2988,7 @@ span.isc-op {
   flex: 0 0 auto;
 }
 
-.isc-note {
-  margin: 6px 2px 0;
-  font-size: 12px;
-  color: var(--text-muted);
-}
-
-/* PC sidebar (wider than 720px) for a section's own choices: Triggers views, DAT tables, Iscript / AI Script views.
-   The toggle / table picker above the list is hidden there; phones keep the toggle and show no sidebar. */
+/* PC sidebar (>= 860px pinned, 721..859px drawer) for a section's own choices */
 .sec-side {
   display: none;
 }
@@ -3100,13 +3017,8 @@ span.isc-op {
     height: calc(100dvh - var(--topbar-h));
     background: var(--surface);
     border-right: 1px solid var(--border);
-    overflow-y: auto;
+    overflow: hidden;
     overscroll-behavior: contain;
-  }
-
-  .section-pane.has-side .section-bar-extra .trg-seg,
-  .section-pane.has-side .dat-seg {
-    display: none;
   }
 }
 
@@ -3232,11 +3144,23 @@ span.isc-op {
   margin-left: auto;
 }
 
-/* TBL section: filter, list (number · English text) or table (번호 · 문자열 · 키), detail (Triggers parts) */
+/* TBL section: filter, list (number · raw text) or table (번호 · 문자열 · 키), inline row expansion */
 .tbl-table td.tbl-key {
   font-size: 11px;
   color: var(--text-muted);
   overflow-wrap: anywhere;
+}
+
+.tbl-raw-inline {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tbl-expand-body {
+  padding: 12px 16px 14px;
+  overflow: visible;
 }
 
 .trg-p.tbl-raw {
@@ -3563,7 +3487,7 @@ span.isc-op {
 .struct-mode .col-addr { width: 128px; }
 .col-size { width: 84px; }
 .col-name { width: auto; }
-.col-group { width: 148px; }
+.col-group { width: 164px; }
 .col-perm { width: 58px; }
 .col-v { width: 48px; }
 
@@ -4592,26 +4516,6 @@ body.detail-resizing {
   font-size: 12.5px;
   font-weight: 600;
   word-break: break-word;
-}
-
-.copy-mini {
-  flex-shrink: 0;
-  height: 22px;
-  padding: 0 7px;
-  font-family: var(--font-sans);
-  font-size: 11px;
-  font-weight: 500;
-  color: var(--text-secondary);
-  background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: 3px;
-}
-
-@media (hover: hover) {
-  .copy-mini:hover {
-    border-color: var(--accent);
-    color: var(--accent);
-  }
 }
 
 .detail-section {
@@ -5721,24 +5625,7 @@ body.detail-resizing {
   }
 }
 
-@media (max-width: 720px) {
-  .detail-panel {
-    position: fixed;
-    top: var(--topbar-h);
-    right: 0;
-    bottom: 0;
-    height: auto;
-    width: min(440px, 100vw);
-    z-index: 42;
-    box-shadow: var(--shadow-md);
-  }
-
-  .detail-resizer {
-    display: none;
-  }
-}
-
-/* Responsive: Sidebar drawer under 860px (Tablet 640–859px uses slide-over drawer) */
+/* Responsive: Sidebar drawer under 860px (Tablet 721–859px uses slide-over drawer) */
 @media (max-width: 859px) {
   .desktop-only {
     display: none !important;
@@ -5752,7 +5639,8 @@ body.detail-resizing {
     display: inline-flex;
   }
 
-  .sidebar {
+  .sidebar,
+  .sec-side {
     position: fixed;
     top: 0;
     left: 0;
@@ -5766,7 +5654,8 @@ body.detail-resizing {
     box-shadow: var(--shadow-md);
   }
 
-  .sidebar.open {
+  .sidebar.open,
+  .sec-side.open {
     transform: translateX(0);
   }
 
@@ -5797,21 +5686,17 @@ body.detail-resizing {
   }
 }
 
-/* Responsive: Android Mobile (< 640px) — Ultra-Slim 120px Top Chrome + Unified Scope Sheet */
-@media (max-width: 639px) {
-  :root {
-    --topbar-h: 40px;
-  }
-
-  /* 1. Ultra-Slim 40px Mobile Topbar (No Hamburger, No Boxed Icon Borders) */
+/* Responsive: Mobile (<= 720px) — Unified Top Chrome + Scope Bar & Bottom Sheet */
+@media (max-width: 720px) {
+  /* 1. Mobile Topbar (No Hamburger, No Boxed Icon Borders) */
   .tablet-only,
   .sidebar,
+  .sec-side,
   #sidebar-backdrop {
     display: none !important;
   }
 
   .topbar {
-    height: 40px;
     padding: 0 4px 0 12px;
     gap: 6px;
   }
@@ -5881,7 +5766,7 @@ body.detail-resizing {
     flex-shrink: 0;
   }
 
-  /* 2. Sticky Search (44px) + Sticky Single Scope Bar (36px) = 120px Total Top Chrome */
+  /* 2. Sticky Search (56px, 44px input) + Sticky Single Scope Bar (36px) */
   .controls-bar {
     display: contents;
   }
@@ -5890,9 +5775,9 @@ body.detail-resizing {
     position: sticky;
     top: var(--topbar-h);
     z-index: 28;
-    height: 44px;
+    height: 56px;
     background: var(--surface);
-    padding: 3px 10px;
+    padding: 6px 10px;
     gap: 6px;
     border-bottom: 1px solid var(--border);
   }
@@ -5903,7 +5788,7 @@ body.detail-resizing {
   }
 
   .search-input {
-    height: 38px;
+    height: 44px;
     padding: 0 36px 0 32px;
     font-size: 16px;
     border-radius: 7px;
@@ -5927,7 +5812,7 @@ body.detail-resizing {
   .filter-open-btn {
     position: relative;
     width: 44px;
-    height: 38px;
+    height: 44px;
     padding: 0;
     border-radius: 7px;
   }
@@ -5949,7 +5834,7 @@ body.detail-resizing {
   .mobile-scope-bar {
     display: flex;
     position: sticky;
-    top: calc(var(--topbar-h) + 44px);
+    top: calc(var(--topbar-h) + 56px);
     z-index: 27;
     min-height: 36px;
     height: 36px;
@@ -6125,7 +6010,7 @@ body.detail-resizing {
     row-gap: 4px;
     min-height: 58px;
     padding: 9px 12px;
-    scroll-margin-top: 128px;
+    scroll-margin-top: 148px;
   }
 
   body.edition-public .addr-table tbody tr {
@@ -6390,6 +6275,10 @@ body.detail-resizing {
     box-shadow: none;
   }
 
+  .detail-resizer {
+    display: none;
+  }
+
   .detail-header {
     height: 44px;
     padding: 0 6px 0 4px;
@@ -6431,14 +6320,6 @@ body.detail-resizing {
     gap: 4px;
   }
 
-  .copy-mini {
-    min-height: 26px;
-    height: 26px;
-    padding: 0 7px;
-    font-size: 11px;
-    border-radius: 4px;
-  }
-
   .ptr-jump-btn,
   .detail-section .compact-btn {
     min-height: 40px;
@@ -6460,8 +6341,12 @@ body.detail-resizing {
     font-size: 12px;
   }
 
-  /* 8. Mobile Button-Sets 2-Line Cards & Touch Whitelist Grid */
+  /* 8. Mobile Section Panes (edge-to-edge lists, 44px search input) */
   .section-pane {
+    padding: 0 0 24px;
+  }
+
+  .section-pane[data-section="download"] {
     padding: 0 10px 24px;
   }
 
@@ -7171,17 +7056,6 @@ body.detail-resizing {
     border-radius: 6px;
   }
 
-  .dat-pick {
-    display: inline-flex;
-    height: 44px;
-    border-radius: 8px;
-    font-size: 14px;
-  }
-
-  .dat-seg {
-    display: none;
-  }
-
   .section-pane[data-section="dat"] .section-filter {
     flex: 1 1 auto;
   }
@@ -7190,9 +7064,8 @@ body.detail-resizing {
     flex: 1;
   }
 
-  /* Triggers: list rows (number · name / Korean / arguments · exception marks), detail in a bottom sheet */
-  .trg-table-wrap,
-  .trg-aside {
+  /* Triggers: list rows (number · name / Korean / arguments · exception marks), detail full-screen */
+  .trg-table-wrap {
     display: none;
   }
 
@@ -7209,9 +7082,8 @@ body.detail-resizing {
   .trg-list {
     display: flex;
     flex-direction: column;
-    border: 1px solid var(--border);
-    border-radius: 10px;
-    overflow: hidden;
+    border: 0;
+    border-radius: 0;
     background: var(--surface);
   }
 
@@ -7223,15 +7095,17 @@ body.detail-resizing {
     width: 100%;
     padding: 10px 12px;
     border: 0;
-    border-top: 1px solid var(--border);
+    border-bottom: 1px solid var(--border);
     background: transparent;
     color: var(--text);
     text-align: left;
     cursor: pointer;
+    scroll-margin-top: calc(var(--topbar-h) + var(--sec-top-h, 56px) + var(--xsec-back-h, 0px) + 8px);
   }
 
-  .trg-item:first-child {
-    border-top: 0;
+  .trg-item.selected {
+    background: var(--row-selected-bg);
+    box-shadow: inset 3px 0 0 var(--accent);
   }
 
   @media (hover: hover) {
@@ -7326,10 +7200,8 @@ body.detail-resizing {
   .trg-lg {
     grid-template-columns: 10px 96px minmax(0, 1fr);
   }
-}
 
-/* Same width rule as the dictionary rows: their Korean subtitle turns muted on phones */
-@media (max-width: 639px) {
+  /* Same width rule as the dictionary rows: their Korean subtitle turns muted on phones */
   .trg-item .trg-ko {
     color: var(--text-muted);
   }
@@ -7431,7 +7303,6 @@ body.detail-resizing {
 
 /* v3.27.0 UI polish: DESIGN.md alignment, Korean keep-all, PC detail resizer across sections, desktop & mobile fixes */
 html[lang="ko"] .trg-p,
-html[lang="ko"] .dat-order-note,
 html[lang="ko"] .dat-dtable .dat-val,
 html[lang="ko"] .chk-dtable td.chk-val,
 html[lang="ko"] .trg-table td,
@@ -7442,7 +7313,6 @@ html[lang="ko"] .u-struct-sum,
 html[lang="ko"] .u-union-card-val,
 html[lang="ko"] .unv-a,
 html[lang="ko"] .ptr-warn-box,
-html[lang="ko"] .isc-note,
 html[lang="ko"] .modal-hint {
   word-break: keep-all;
   overflow-wrap: break-word;
@@ -7471,7 +7341,7 @@ body.list-compact .addr-table .cell-group {
   display: none;
 }
 
-@media (min-width: 640px) {
+@media (min-width: 721px) {
   .name-primary {
     flex: 0 1 auto;
     min-width: 0;
@@ -7510,7 +7380,7 @@ body.list-compact .addr-table .cell-group {
 
 @media (min-width: 860px) {
   html[lang="en"] .col-group {
-    width: 156px;
+    width: 168px;
   }
 }
 
@@ -7600,7 +7470,8 @@ body.list-compact .addr-table .cell-group {
     width: 188px;
   }
 
-  .dat-col-modal .topic-table-wrap {
+  .dat-col-modal .topic-table-wrap,
+  .keys-modal .topic-table-wrap {
     overflow-x: visible;
   }
 
@@ -7612,18 +7483,6 @@ body.list-compact .addr-table .cell-group {
     font-variant-numeric: tabular-nums;
   }
 
-  .section-pane.has-side.bar-hidden {
-    --section-bar-h: 0px;
-  }
-
-  .section-pane.has-side.bar-hidden .section-bar {
-    display: none;
-  }
-
-  body[data-section]:not([data-section="dict"]):not([data-section="dat"]) #legend-toggle {
-    display: none;
-  }
-
   /* Align the six sections' PC frame, filter bar, table header and docked detail panel with EUD Dictionary */
   .section-pane:not([data-section="download"]) {
     padding: 0;
@@ -7631,15 +7490,6 @@ body.list-compact .addr-table .cell-group {
 
   .section-pane.has-side > .sec-main {
     padding-left: 0;
-  }
-
-  .sec-side {
-    overflow: hidden;
-    transition: width 0.14s ease-out;
-  }
-
-  .section-pane.has-side .section-bar-extra {
-    display: none;
   }
 
   .section-bar {
@@ -7725,21 +7575,8 @@ body.list-compact .addr-table .cell-group {
     border-left: 1px solid var(--border-strong);
   }
 
-  .trg-aside-head {
-    padding: 10px 10px 10px 16px;
-  }
-
-  .trg-aside-title {
-    min-width: 0;
-    flex: 1;
-  }
-
-  .trg-aside-head > .icon-btn {
-    flex-shrink: 0;
-  }
-
   .trg-aside-body {
-    padding: 12px 16px 20px;
+    padding: 14px 16px 24px;
   }
 
   .sec-table th {
@@ -7921,20 +7758,29 @@ body.list-compact .addr-table .cell-group {
   }
 
   /* CHK table: section | meaning | size */
+  .section-pane[data-section="chk"] .chk-table {
+    table-layout: fixed;
+  }
+
   .section-pane[data-section="chk"] .chk-table td:not([colspan]) {
     vertical-align: middle;
   }
 
   .section-pane[data-section="chk"] .chk-table th:first-child,
   .section-pane[data-section="chk"] .chk-table td.chk-id {
-    width: 1%;
+    width: 162px;
     white-space: nowrap;
-    padding-left: 14px;
+    padding-left: 12px;
     padding-right: 20px;
   }
 
+  html[lang="en"] .section-pane[data-section="chk"] .chk-table th:first-child,
+  html[lang="en"] .section-pane[data-section="chk"] .chk-table td.chk-id {
+    width: 199px;
+  }
+
   .section-pane[data-section="chk"] .chk-table tr.chk-group-row td {
-    padding-left: 14px;
+    padding-left: 12px;
   }
 
   .section-pane[data-section="chk"] .trg-split:not(.has-detail) .chk-table th:nth-child(2) {
@@ -7961,48 +7807,76 @@ body.list-compact .addr-table .cell-group {
     display: block !important;
   }
 
-  /* TBL table: no | string | key */
+  /* TBL table: no | raw string | key (inline row expansion, no right detail panel) */
   .tbl-table {
     table-layout: fixed;
   }
 
-  .tbl-table td {
+  .tbl-table > tbody > tr.trg-tr > td {
     vertical-align: middle;
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
   }
 
-  .tbl-table th:first-child,
-  .tbl-table td.trg-no {
+  .tbl-table > thead > tr > th:first-child,
+  .tbl-table > tbody > tr.trg-tr > td.trg-no {
     width: 60px;
-    padding-left: 14px;
+    padding-left: 12px;
   }
 
-  .trg-split:not(.has-detail) .tbl-table th:nth-child(2) {
+  .tbl-table > thead > tr > th:nth-child(2) {
     width: 44%;
   }
 
-  .trg-split.has-detail .tbl-table th:nth-child(2) {
-    width: 54%;
-  }
-
-  .tbl-table th:nth-child(3),
-  .tbl-table td.tbl-key {
+  .tbl-table > thead > tr > th:nth-child(3),
+  .tbl-table > tbody > tr.trg-tr > td.tbl-key {
     width: auto;
     padding-left: 12px;
     padding-right: 14px;
   }
+
+  .tbl-table > tbody > tr.tbl-expand-row > td {
+    padding: 0;
+    background: var(--surface-subtle);
+    white-space: normal;
+    overflow: visible;
+    text-overflow: clip;
+    cursor: default;
+  }
+
+  @media (hover: hover) {
+    .tbl-table > tbody > tr.tbl-expand-row:hover > td {
+      background: var(--surface-subtle);
+    }
+
+    .tbl-table .tbl-uses tbody tr:hover td {
+      background: transparent;
+    }
+  }
+
+  .tbl-table .tbl-uses td {
+    cursor: default;
+    white-space: normal;
+    overflow: visible;
+    text-overflow: clip;
+    border-bottom: 0;
+    padding: 7px 10px;
+  }
 }
 
 @media (min-width: 860px) {
+  .sec-side {
+    transition: width 0.14s ease-out;
+  }
+
   body.sidebar-collapsed .trg-split:not(.has-detail) .dat-table:not(.ai-table) {
     --dat-trail: clamp(0px, calc(100vw - 960px), 560px);
   }
 }
 
 .trg-how-card .topic-links,
-.trg-aside-head .topic-links,
+.detail-title-block .topic-links,
 .u-modal-head .topic-links,
 .u-modal-subtitle .topic-links {
   padding: 6px 0 0;
@@ -8022,7 +7896,8 @@ body.list-compact .addr-table .cell-group {
   border-style: dashed;
 }
 
-.dat-col-table thead th {
+.dat-col-table thead th,
+.keys-table thead th {
   position: sticky;
   top: -12px;
   z-index: 2;
@@ -8067,36 +7942,50 @@ body.list-compact .addr-table .cell-group {
     width: 100%;
   }
 
-  .section-bar:has(.trg-seg:not(.dat-seg)) {
-    flex-wrap: wrap;
-    height: auto;
-    padding: 6px 0;
+  .section-bar {
+    height: 56px;
+    padding: 0 10px;
     gap: 6px;
+    border-bottom: 1px solid var(--border);
   }
 
-  .section-bar:has(.trg-seg:not(.dat-seg)) .section-filter-wrap {
-    flex: 1 1 0;
-    min-width: 0;
+  .section-pane.bar-hidden .section-bar {
+    display: none;
   }
 
-  .section-bar:has(.trg-seg:not(.dat-seg)) .section-filter {
-    height: 40px;
+  .section-pane.bar-hidden .sec-scope-bar {
+    top: var(--topbar-h);
   }
 
-  .section-bar:has(.trg-seg:not(.dat-seg)) .section-bar-extra {
-    flex: 0 0 100%;
-    width: 100%;
-    margin-left: 0;
+  .section-pane .xsec-back-bar {
+    top: calc(var(--topbar-h) + var(--sec-top-h, 56px));
+    padding: 0 10px;
+    border-bottom: 1px solid var(--border);
   }
 
-  .section-bar:has(.trg-seg:not(.dat-seg)) .trg-seg {
-    width: 100%;
-    display: flex;
+  .chk-group-title,
+  .chk-group-title:first-child {
+    margin: 0;
+    padding: 8px 12px 4px;
+    background: var(--surface-subtle);
+    border-bottom: 1px solid var(--border);
   }
 
-  .section-bar:has(.trg-seg:not(.dat-seg)) .trg-seg .segmented-btn {
-    flex: 1;
-    height: 36px;
+  .trg-layout {
+    padding: 10px 10px 0;
+  }
+
+  .trg-topic-list {
+    margin: 10px 10px 0;
+  }
+
+  .tbl-expand-row {
+    border-bottom: 1px solid var(--border);
+    background: var(--surface-subtle);
+  }
+
+  .tbl-expand-body {
+    padding: 10px 12px 12px;
   }
 
   .detail-table tbody tr {
@@ -8204,4 +8093,219 @@ body.list-compact .addr-table .cell-group {
     min-height: 32px;
     padding: 4px 12px;
   }
+}
+
+/* v3.30.0 unified frame: header button slots, section legend, section toolbar */
+body[data-section="download"] #legend-toggle {
+  visibility: hidden;
+  pointer-events: none;
+}
+
+.section-bar-title {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.legend-list-auto,
+html[lang="en"] .legend-list-auto {
+  grid-template-columns: auto minmax(0, 1fr);
+}
+
+.legend-list-auto dt {
+  white-space: nowrap;
+}
+
+.legend-list .trg-tag {
+  margin-top: 0;
+}
+
+.legend-list .isc-tick {
+  min-width: 0;
+  text-align: left;
+}
+
+.legend-term {
+  font-weight: 700;
+  color: var(--text);
+}
+
+.legend-line {
+  margin: 0;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.legend-list + .legend-line {
+  margin-top: 6px;
+}
+
+.legend-tags-item + .legend-list {
+  margin-top: 8px;
+}
+
+.legend-tags {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 5px;
+  margin-bottom: 4px;
+}
+
+.legend-tags .trg-tag {
+  margin-top: 0;
+}
+
+.legend-sep {
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.legend-tags-desc {
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.legend-band-sample {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 4px;
+  border-radius: 4px;
+}
+
+html[lang="ko"] .legend-line,
+html[lang="ko"] .legend-tags-desc {
+  word-break: keep-all;
+  overflow-wrap: break-word;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .section-filter-wrap:focus-within .search-kbd {
+    display: none;
+  }
+}
+
+@media (max-width: 720px) {
+  .section-bar > .section-count,
+  .section-bar > .section-bar-title,
+  .section-bar > .inline-top-btn {
+    display: none;
+  }
+}
+
+/* v3.30.0 unified detail panel: docked position under topbar, shared header bar, keyboard focus, mobile full-screen */
+.trg-table tbody tr {
+  scroll-margin-top: calc(var(--topbar-h) + var(--section-bar-h) + var(--xsec-back-h, 0px) + 44px);
+}
+
+.trg-table tbody tr.kbd-focus {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+@media (hover: none) {
+  .trg-table tbody tr.kbd-focus {
+    outline: none;
+    background: var(--row-selected-bg);
+  }
+}
+
+.detail-header .u-modal-back {
+  margin: 0;
+}
+
+.detail-nav.sec-step-nav {
+  min-width: 0;
+  flex: 1;
+}
+
+.detail-back-btn {
+  max-width: 100%;
+  min-width: 0;
+}
+
+.detail-back-btn .sec-back-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.kv-val .copy-inline {
+  text-align: left;
+}
+
+html[lang="en"] .chk-aside .trg-ko {
+  display: block !important;
+}
+
+@media (min-width: 721px) {
+  .trg-split.has-detail:not(.trg-detail-overlay) .trg-aside {
+    top: var(--topbar-h);
+    height: calc(100vh - var(--topbar-h));
+    height: calc(100dvh - var(--topbar-h));
+    margin-top: calc(-1 * (var(--section-bar-h) + var(--xsec-back-h, 0px)));
+    z-index: 21;
+  }
+
+  .section-pane:has(.trg-split.has-detail:not(.trg-detail-overlay)) .section-bar,
+  .section-pane:has(.trg-split.has-detail:not(.trg-detail-overlay)) .xsec-back-bar {
+    margin-right: var(--detail-w);
+  }
+
+  .detail-panel .detail-back-btn,
+  .detail-panel .detail-mobile-pager,
+  .trg-aside .detail-back-btn,
+  .trg-aside .detail-mobile-pager {
+    display: none;
+  }
+}
+
+@media (max-width: 720px) {
+  .section-pane .trg-split.has-detail .trg-aside {
+    position: fixed;
+    inset: 0;
+    width: 100%;
+    height: 100vh;
+    height: 100dvh;
+    max-height: none;
+    border: 0;
+    border-radius: 0;
+    z-index: 60;
+    box-shadow: none;
+  }
+
+  .trg-aside .detail-header {
+    height: 44px;
+    padding: 0 6px 0 4px;
+    gap: 6px;
+  }
+
+  .trg-aside .desktop-detail-nav,
+  .trg-aside .desktop-detail-close {
+    display: none !important;
+  }
+
+  .trg-aside .detail-back-btn,
+  .trg-aside .detail-mobile-pager {
+    display: inline-flex;
+  }
+
+  .trg-aside .detail-resizer {
+    display: none;
+  }
+}
+
+/* v3.30.0 DAT hardcoded quirks card head (inherits .trg-card / .trg-p styling) */
+.dat-hard-head {
+  padding: 9px 12px;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.45;
+  color: var(--text);
+  border-bottom: 1px solid var(--border);
+  overflow-wrap: anywhere;
+}
+
+html[lang="ko"] .dat-hard-head {
+  word-break: keep-all;
+  overflow-wrap: break-word;
 }

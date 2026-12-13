@@ -39,21 +39,23 @@
   //   the 18 unit-info functions from the 0x5193A0 row detail (openUnitInfoModal).
   var SECTIONS = [
     { id: 'dict', label: 'EUD Dictionary', summary: dictSectionSummary },
-    { id: 'triggers', label: 'Triggers', summary: trgSectionSummary, items: trgItems, match: trgMatch, render: trgRender, barExtra: trgBarExtra, sidebar: trgSidebar, noPaging: true, ownFilterOnly: true, filterLabel: '필터' },
-    { id: 'dat', label: 'DAT', summary: datSectionSummary, items: datItems, match: datMatch, render: datRender, afterRender: datAfterRender, barExtra: datBarExtra, sidebar: datSidebar, noPaging: true, ownFilterOnly: true, filterLabel: '필터' },
-    { id: 'chk', label: 'CHK', summary: chkSectionSummary, items: chkItems, match: chkMatch, render: chkRender, noPaging: true, ownFilterOnly: true, filterLabel: '필터' },
-    { id: 'tbl', label: 'TBL', summary: tblSectionSummary, items: tblItems, match: tblMatch, render: tblRender, afterRender: tblAfterRender, noPaging: true, ownFilterOnly: true, filterLabel: '필터' },
-    { id: 'iscript', label: 'Iscript', summary: iscSectionSummary, items: iscItems, match: iscMatch, render: iscRender, barExtra: iscBarExtra, sidebar: iscSidebar, noPaging: true, ownFilterOnly: true, filterLabel: '필터' },
-    { id: 'ai', label: 'AI Script', summary: aiSectionSummary, items: aiItems, match: aiMatch, render: aiRender, barExtra: aiBarExtra, sidebar: aiSidebar, noPaging: true, ownFilterOnly: true, filterLabel: '필터' },
+    { id: 'triggers', label: 'Triggers', summary: trgSectionSummary, items: trgItems, match: trgMatch, render: trgRender, sidebar: trgSidebar, noPaging: true, ownFilterOnly: true, filterLabel: '번호 · 이름 검색' },
+    { id: 'dat', label: 'DAT', summary: datSectionSummary, items: datItems, match: datMatch, render: datRender, afterRender: datAfterRender, sidebar: datSidebar, noPaging: true, ownFilterOnly: true, filterLabel: '번호 · 이름 검색' },
+    { id: 'chk', label: 'CHK', summary: chkSectionSummary, items: chkItems, match: chkMatch, narrow: chkNarrow, render: chkRender, sidebar: chkSidebar, noPaging: true, ownFilterOnly: true, filterLabel: '구역 · 설명 검색' },
+    { id: 'tbl', label: 'TBL', summary: tblSectionSummary, items: tblItems, match: tblMatch, render: tblRender, afterRender: tblAfterRender, noPaging: true, ownFilterOnly: true, filterLabel: '번호 · 글 검색' },
+    { id: 'iscript', label: 'Iscript', summary: iscSectionSummary, items: iscItems, match: iscMatch, render: iscRender, sidebar: iscSidebar, noPaging: true, ownFilterOnly: true, filterLabel: '번호 · 이름 검색' },
+    { id: 'ai', label: 'AI Script', summary: aiSectionSummary, items: aiItems, match: aiMatch, render: aiRender, sidebar: aiSidebar, noPaging: true, ownFilterOnly: true, filterLabel: '번호 · 이름 검색' },
     { id: 'download', label: 'Download', summary: dlSectionSummary, items: dlItems, render: dlRender, noPaging: true }
   ];
 
   // DAT section: list batches like the dictionary table (long tables such as images 999 stay light)
   var DAT_BATCH = 150;
 
-  // Triggers section: kinds, compact layout width
+  // Shared viewport breakpoints (matching style.css: <= 720px phone, 721..859px drawer, >= 860px pinned sidebar)
+  var MOBILE_MAX_W = 720;
+  var SIDEBAR_MIN_W = 860;
   var TRG_KIND_LABEL = { cond: '조건', act: '액션' };
-  var TRG_COMPACT_MAX = 720;
+  var TRG_COMPACT_MAX = MOBILE_MAX_W;
   var TRG_VALUES_FILTER_MIN = 20;  // value lists longer than this get one filter box (units, AI scripts)
 
   var CUNIT_UNION_GROUPS = [
@@ -402,9 +404,11 @@
     section: 'dict',
     sectionQuery: {},      // section id -> own filter text
     sectionLimit: {},      // section id -> mobile page size
-    // Triggers: 'cond' | 'act' | 'layout', selected 'kind:code' (PC detail panel), panel view (-1 detail,
-    // else the argument whose value list it shows) + that list's filter, the op shown in the mobile sheet
-    trg: { mode: 'cond', sel: '', view: -1, vq: '', sheetOp: '', sheetArg: -1 },
+    sectionList: {},       // section id -> current filtered list in screen order
+    sectionFocus: {},      // section id -> keyboard-focused item key
+    // Triggers: 'cond' | 'act' | 'layout', selected 'kind:code', panel view (-1 detail,
+    // else the argument whose value list it shows) + that list's filter
+    trg: { mode: 'cond', sel: '', view: -1, vq: '' },
     trgOps: new Map(),     // 'kind:code' -> condition / action
     trgLayoutRows: [],     // record fields of both kinds (the 구조 view)
     trgValues: {},         // value tables by kind (triggers.values): { label, items: [[v, name] | [lo, hi, name]] }
@@ -414,8 +418,8 @@
     datLists: {},          // value-name lists by file (icons, drawing functions, remappings)
     // TBL: selected string number (0 = none; PC panel / phone sheet), rendered list state
     tbl: { sel: 0, list: [], shown: 0, compact: false },
-    // CHK: selected section id ('' = none; PC panel / phone sheet), list form drawn last
-    chk: { sel: '', compact: false },
+    // CHK: selected group ('' = 전체), selected section id ('' = none; PC panel / phone sheet), list form drawn last
+    chk: { group: '', sel: '', compact: false },
     // Iscript: list toggle, detail stack ([{ k: 'script' | 'anim' | 'at' | 'op', s, a, o, op }]), 쓰는 스크립트 opened in full
     isc: { mode: 'scripts', stack: [], compact: false, more: false },
     // AI Script: list toggle, detail stack ([{ k: 'script' | 'at' | 'op', i, o, op }]), long lists opened in full
@@ -430,7 +434,7 @@
     overlayStack: [],
     scrollLocked: false,
     savedScrollY: 0,
-    wasMobile: window.innerWidth < 640
+    wasMobile: window.innerWidth <= MOBILE_MAX_W
   };
 
   var els = {};
@@ -474,7 +478,7 @@
     'Dict ›'
   ];
   var I18N = { lang: 'ko', en: null, loading: false, maps: {}, re: {}, busy: false };
-  var TR_SECTIONS = ['orders', 'buttons', 'tags', 'topics', 'dict', 'triggers', 'dat', 'chk', 'tbl', 'iscript', 'ai', 'download'];
+  var TR_SECTIONS = ['quirks', 'orders', 'buttons', 'tags', 'topics', 'dict', 'triggers', 'dat', 'chk', 'tbl', 'iscript', 'ai', 'download'];
   var TR_ATTRS = ['placeholder', 'title', 'aria-label'];
   var HANGUL = /[가-힣]/;
 
@@ -943,7 +947,7 @@
     var k = state.data && state.data.keys;
     if (!k) return;
     var body = '<div class="trg-card topic-lines">' + k.text.notes.map(function (n) { return '<p class="trg-p">' + esc(n) + '</p>'; }).join('') + '</div>' +
-      '<input type="search" class="btnsets-filter keys-filter" placeholder="필터" aria-label="' + esc(k.text.title) + '" autocomplete="off" spellcheck="false">' +
+      '<input type="search" class="btnsets-filter keys-filter" placeholder="검색" aria-label="' + esc(k.text.title) + '" autocomplete="off" spellcheck="false">' +
       '<div class="topic-table-wrap"><table class="trg-layout-table topic-table keys-table"><thead><tr>' +
       k.text.head.map(function (h) { return '<th>' + esc(h) + '</th>'; }).join('') + '</tr></thead><tbody>' + keysRows('') + '</tbody></table></div>';
     openModal({ title: k.text.title, body: body, size: 'md', opener: opener });
@@ -994,17 +998,18 @@
     }
     var back = '';
     var onBack = null;
-    // (inside the dictionary window the back line is the window's, not the Triggers sheet's)
-    var sheetOp = !state.dwin && opener && els.commonModal.contains(opener) && state.trg.sheetOp ? state.trgOps.get(state.trg.sheetOp) : null;
-    if (sheetOp) {
-      var argIdx = state.trg.sheetArg;
-      back = argIdx >= 0 ? sheetOp.args[argIdx].name : sheetOp.name;
-      onBack = function () {
-        if (argIdx >= 0) trgOpenValues(sheetOp, argIdx, opener);
-        else trgOpenSheet(sheetOp, opener);
-      };
+    // (inside the dictionary window the back line is the window's, not the Triggers value sheet's)
+    var valOp = !state.dwin && opener && els.commonModal.contains(opener) && state.trg.view >= 0 && state.trg.sel
+      ? state.trgOps.get(state.trg.sel) : null;
+    var valArg = valOp && valOp.args[state.trg.view] ? state.trg.view : -1;
+    if (valArg >= 0) {
+      back = tr(valOp.args[valArg].name, null, 'triggers');
+      onBack = function () { trgOpenValues(valOp, valArg, null); };
     }
-    openModal({ title: t.title, body: body, size: 'md', opener: opener, back: back, onBack: onBack });
+    openModal({
+      title: t.title, body: body, size: 'md', opener: opener, back: back, onBack: onBack,
+      onClose: valArg >= 0 ? function () { state.trg.view = -1; } : null
+    });
     els.commonModalDialog.classList.add('topic-modal');
     els.commonModalDialog.setAttribute('data-tr-sec', 'topics');  // the window's text from en/topics.txt first
   }
@@ -1016,7 +1021,7 @@
      then '{n}건 더' (that section with the same filter). */
   var GS_SECS = ['dict', 'triggers', 'dat', 'chk', 'tbl', 'iscript', 'ai'];
   var GS_TOP = 5;
-  var GS_HINT = '주소 · 이름 · 낱말';  // the input's hint (a text of its own for the English table)
+  var GS_HINT = '주소 · 이름 · 낱말 검색';  // the input's hint (a text of its own for the English table)
   var GS = { index: {}, timer: 0, q: '', res: null, shown: [], active: -1 };
 
   function gsSub(t, cls) {
@@ -1221,7 +1226,7 @@
       if (cur) cur.focus();
       return;
     }
-    for (var k = 0; k < state.overlayStack.length; k++) if (state.overlayStack[k].type !== 'detail') return;  // a sheet or menu is open
+    for (var k = 0; k < state.overlayStack.length; k++) if (state.overlayStack[k].type !== 'detail' && state.overlayStack[k].type !== 'sec-detail') return;  // a sheet or menu is open
     gsIndex();
     GS.q = '';
     GS.res = null;
@@ -1371,7 +1376,7 @@
   }
 
   function datFocusCol(name) {
-    var host = trgIsCompact() ? els.commonModalBody : document.querySelector('#section-dat .dat-aside');
+    var host = document.querySelector('#section-dat .dat-aside');
     var cell = host ? host.querySelector('[data-dat-col="' + name + '"]') : null;
     if (!cell) return;
     cell.parentElement.classList.add('dat-col-hit');
@@ -1497,7 +1502,7 @@
     openModal({
       title: title,
       subtitleHtml: ko ? '<span class="dat-ko">' + esc(ko) + '</span>' : '',
-      toolbar: '<input type="search" class="u-modal-search dat-col-filter" placeholder="번호 · 이름 · 값" aria-label="' + esc(title) + '" autocomplete="off" spellcheck="false">',
+      toolbar: '<input type="search" class="u-modal-search dat-col-filter" placeholder="번호 · 이름 · 값 검색" aria-label="' + esc(title) + '" autocomplete="off" spellcheck="false">',
       body: renderBody(''),
       footer: '<button type="button" class="trg-val-link dat-col-open-sec" data-goto-dat="' + esc(t.id + ':' + col.name) + '">DAT 섹션에서 열기 ›</button>',
       size: 'md',
@@ -1520,10 +1525,7 @@
      (host). A screen already in the line is returned to instead of added; closing the modal ends the line. */
   function openDictModal(rowId, opener) {
     var row = state.rowById.get(rowId);
-    if (!state.dwin) {
-      state.dwin = els.commonModal.hidden ? { line: [], onClose: null }
-        : { line: [{ key: '', host: true, show: function () { datOpenSheet(); } }], onClose: state.commonModalOnClose };
-    }
+    if (!state.dwin) state.dwin = { line: [], onClose: null };
     dwinGo('row:' + rowId, function () {
       openModal({
         title: detailTitle(row),
@@ -1645,7 +1647,11 @@
   }
 
   function isMobileLayout() {
-    return window.innerWidth < 640;
+    return window.innerWidth <= MOBILE_MAX_W;
+  }
+
+  function isSidebarPinned() {
+    return window.innerWidth >= SIDEBAR_MIN_W;
   }
 
   var DETAIL_DEFAULT_W = 440;
@@ -1660,16 +1666,16 @@
   }
 
   function isDetailOverlay() {
-    if (window.innerWidth <= 720) return true;
-    var sideW = (window.innerWidth >= 860 && !document.body.classList.contains('sidebar-collapsed')) ? 224 : 0;
+    if (isMobileLayout()) return true;
+    var sideW = (isSidebarPinned() && !document.body.classList.contains('sidebar-collapsed')) ? 224 : 0;
     return (window.innerWidth - sideW - getDetailWidth()) < DETAIL_LIST_MIN_W;
   }
 
   function syncSectionDetailOverlay() {
     var panes = state.sectionPanes || {};
-    var wide = window.innerWidth > 720;
+    var wide = !isMobileLayout();
     var dw = getDetailWidth();
-    var sideCollapsed = window.innerWidth >= 860 && document.body.classList.contains('sidebar-collapsed');
+    var sidePinned = isSidebarPinned() && !document.body.classList.contains('sidebar-collapsed');
     for (var id in panes) {
       if (!Object.prototype.hasOwnProperty.call(panes, id)) continue;
       var pane = panes[id].pane;
@@ -1679,7 +1685,7 @@
         split.classList.remove('trg-detail-overlay');
         continue;
       }
-      var sideW = (pane.classList.contains('has-side') && !sideCollapsed) ? 224 : 0;
+      var sideW = (pane.classList.contains('has-side') && sidePinned) ? 224 : 0;
       split.classList.toggle('trg-detail-overlay', (window.innerWidth - sideW - dw) < DETAIL_LIST_MIN_W);
     }
   }
@@ -1941,20 +1947,24 @@
   function updateStickyOffsets() {
     var backH = (els.dictXsecBack && !els.dictXsecBack.hidden) ? els.dictXsecBack.offsetHeight : 0;
     var panes = state.sectionPanes || {};
-    var mobSec = window.innerWidth <= 720;
+    var mobSec = isMobileLayout();
     for (var sid in panes) {
       if (!Object.prototype.hasOwnProperty.call(panes, sid)) continue;
       var sRefs = panes[sid];
       if (!sRefs || !sRefs.pane || !sRefs.bar) continue;
-      if (mobSec && !sRefs.pane.hidden && sRefs.bar.offsetHeight > 0) {
-        sRefs.pane.style.setProperty('--section-bar-h', sRefs.bar.offsetHeight + 'px');
+      if (mobSec && !sRefs.pane.hidden) {
+        var topHSec = (sRefs.bar.offsetHeight || 0) + (sRefs.scopeBar ? sRefs.scopeBar.offsetHeight : 0);
+        if (topHSec > 0) sRefs.pane.style.setProperty('--sec-top-h', topHSec + 'px');
+        else sRefs.pane.style.removeProperty('--sec-top-h');
       } else {
-        sRefs.pane.style.removeProperty('--section-bar-h');
+        sRefs.pane.style.removeProperty('--sec-top-h');
       }
     }
-    if (isMobileLayout()) {
-      // header row + section tab row, then sticky search (44px) + scope bar (36px)
-      var mTop = ((els.topbar && els.topbar.offsetHeight) || 40) + 80;
+    if (mobSec) {
+      // header row (50px) + sticky search row (56px) + scope bar (36px)
+      var srH = (els.searchRow && els.searchRow.offsetHeight) || 56;
+      var scH = (els.mobileScopeBar && els.mobileScopeBar.offsetHeight) || 36;
+      var mTop = ((els.topbar && els.topbar.offsetHeight) || 50) + srH + scH;
       document.documentElement.style.setProperty('--sticky-context-top', mTop + 'px');
       document.documentElement.style.setProperty('--sticky-back-top', mTop + 'px');
       document.documentElement.style.setProperty('--sticky-thead-top', (mTop + backH) + 'px');
@@ -1972,10 +1982,18 @@
     var show = !state.scrollLocked && window.scrollY > 800;
     if (els.scrollTopBtn) els.scrollTopBtn.hidden = !show;
     if (els.mobileScrollTopBtn) els.mobileScrollTopBtn.hidden = !show;
+    var panes = state.sectionPanes || {};
+    for (var sid in panes) {
+      if (Object.prototype.hasOwnProperty.call(panes, sid) && panes[sid].topBtn) {
+        panes[sid].topBtn.hidden = !show;
+      }
+    }
   }
 
   function syncBodyScrollLock() {
     if (document.body.classList.contains('detail-resizing')) return;
+    var mobileDetailOpen = ((state.section === 'dict' && !els.detailPanel.hidden) ||
+      (state.section !== 'dict' && state.section !== 'tbl' && secHasDetail(state.section))) && isMobileLayout();
     var needsLock =
       !els.filterModal.hidden ||
       Boolean(els.commonModal && !els.commonModal.hidden) ||
@@ -1983,8 +2001,8 @@
       Boolean(els.sectionSheet && !els.sectionSheet.hidden) ||
       Boolean(els.datSheet && !els.datSheet.hidden) ||
       (!els.legendPopover.hidden && isMobileLayout()) ||
-      els.sidebar.classList.contains('open') ||
-      (!els.detailPanel.hidden && window.innerWidth <= 720);
+      isSidebarOpen() ||
+      mobileDetailOpen;
 
     if (needsLock && !state.scrollLocked) {
       state.savedScrollY = window.scrollY || window.pageYOffset || 0;
@@ -2002,17 +2020,18 @@
 
   function syncLayoutClasses() {
     var overlay = isDetailOverlay();
-    var splitOpen = !els.detailPanel.hidden && !overlay;
+    var dictOpen = state.section === 'dict' && !els.detailPanel.hidden;
+    var splitOpen = dictOpen && !overlay;
     var commonOpen = Boolean(els.commonModal && !els.commonModal.hidden);
-    var sideW = (window.innerWidth >= 860 && !document.body.classList.contains('sidebar-collapsed')) ? 224 : 0;
+    var sideW = (isSidebarPinned() && !document.body.classList.contains('sidebar-collapsed')) ? 224 : 0;
     var listW = window.innerWidth - sideW - (splitOpen ? getDetailWidth() : 0);
     document.body.classList.toggle('detail-split-open', splitOpen);
-    document.body.classList.toggle('detail-overlay', overlay && window.innerWidth > 720);
+    document.body.classList.toggle('detail-overlay', dictOpen && overlay && !isMobileLayout());
     document.body.classList.toggle('has-common-modal', commonOpen);
     document.body.classList.toggle('list-compact', splitOpen && listW < 720);
-    if (!els.detailPanel.hidden) {
+    if (dictOpen) {
       // Keep list visible and interactive on PC overlay; suppress backdrop under common modal
-      els.detailBackdrop.hidden = !(overlay && window.innerWidth <= 720 && !commonOpen);
+      els.detailBackdrop.hidden = !(overlay && isMobileLayout() && !commonOpen);
     } else {
       els.detailBackdrop.hidden = true;
     }
@@ -2061,14 +2080,18 @@
 
   function closeOverlayDirect(type, restoreOpener) {
     var opener = null;
+    var closedEntry = null;
     for (var i = state.overlayStack.length - 1; i >= 0; i--) {
       if (state.overlayStack[i].type === type) {
-        opener = state.overlayStack[i].opener;
+        closedEntry = state.overlayStack[i];
+        opener = closedEntry.opener;
         state.overlayStack.splice(i, 1);
         break;
       }
     }
     var closedRowId = '';
+    var closedSecId = '';
+    var closedSecKey = '';
     if (type === 'filter') {
       els.filterModal.hidden = true;
       state.modalDraft = null;
@@ -2095,6 +2118,12 @@
       els.legendToggle.setAttribute('aria-expanded', 'false');
     } else if (type === 'sidebar') {
       els.sidebar.classList.remove('open');
+      var sPanes = state.sectionPanes || {};
+      for (var sKey in sPanes) {
+        if (Object.prototype.hasOwnProperty.call(sPanes, sKey) && sPanes[sKey].sideEl) {
+          sPanes[sKey].sideEl.classList.remove('open');
+        }
+      }
       els.sidebarBackdrop.hidden = true;
       els.sidebarToggle.setAttribute('aria-expanded', 'false');
     } else if (type === 'detail') {
@@ -2104,26 +2133,42 @@
       state.detailJumpCount = 0;
       els.detailPanel.hidden = true;
       syncRowSelectionUI();
+    } else if (type === 'sec-detail') {
+      closedSecId = (closedEntry && closedEntry.sec) || (state.section !== 'dict' ? state.section : '');
+      if (closedSecId) {
+        closedSecKey = secSelectedKey(closedSecId);
+        secClearDetail(closedSecId);
+      }
     }
     syncLayoutClasses();
     if (type === 'detail' && closedRowId && restoreOpener !== false && state.section === 'dict') {
       ensureRowRenderedAndScroll(closedRowId, 'nearest');
+    }
+    if (type === 'sec-detail' && closedSecId && closedSecKey !== '' && restoreOpener !== false && state.section === closedSecId) {
+      secEnsureRowVisible(closedSecId, closedSecKey);
     }
     if (restoreOpener !== false) restoreFocus(opener);
   }
 
   function requestCloseOverlay(type) {
     var top = state.overlayStack.length > 0 ? state.overlayStack[state.overlayStack.length - 1] : null;
-    // A TBL / DAT sheet that owns its section entry closes in place (the entry stays the section's)
+    // A cross-section detail that owns its section entry closes in place (the entry stays the section's)
     if (top && top.type === type && top.xsec) {
+      var xsecId = (type === 'sec-detail' && top.sec) ? top.sec : state.section;
       closeOverlayDirect(type, true);
-      replaceUrlHash(state.section);
+      replaceUrlHash(secNavHash(xsecId));
       return;
     }
     // v3.23: a detail reached from another section closes in place (the section the link came from stays behind)
     if (top && top.type === 'detail' && type === 'detail' && top.fromOther) {
       closeOverlayDirect('detail', true);
       replaceUrlHash(getNavHash());
+      return;
+    }
+    if (top && top.type === 'sec-detail' && type === 'sec-detail' && top.fromOther) {
+      var foSec = top.sec || state.section;
+      closeOverlayDirect('sec-detail', true);
+      replaceUrlHash(secNavHash(foSec));
       return;
     }
     // v3.23: a common modal with stepped screens (‹ back) goes back past all of its steps
@@ -2146,6 +2191,8 @@
     closeOverlayDirect(type, true);
     if (type === 'detail') {
       replaceUrlHash(getNavHash());
+    } else if (type === 'sec-detail') {
+      replaceUrlHash(secNavHash(state.section));
     }
   }
 
@@ -4187,7 +4234,19 @@
       pane.setAttribute('data-section', sec.id);
       pane.hidden = true;
       pane.innerHTML =
-        (sec.sidebar ? '<aside class="sec-side" aria-label="' + esc(sec.label) + '"><nav class="sidebar-nav"><div class="nav-list"></div></nav></aside><div class="sec-main">' : '') +
+        (sec.sidebar
+          ? '<aside class="sec-side" aria-label="' + esc(sec.label) + '">' +
+              '<div class="sidebar-mobile-head mobile-only">' +
+                '<span>' + esc(sec.label) + '</span>' +
+                '<button type="button" class="icon-btn" data-sec-side-close aria-label="목록 닫기">' +
+                  '<svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">' +
+                    '<path d="M4 4l8 8M12 4l-8 8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>' +
+                  '</svg>' +
+                '</button>' +
+              '</div>' +
+              '<nav class="sidebar-nav"><div class="nav-list"></div></nav>' +
+            '</aside><div class="sec-main">'
+          : '') +
         '<div class="section-bar">' +
           (sec.match
             ? '<div class="filter-input-wrap section-filter-wrap">' +
@@ -4196,13 +4255,33 @@
                   '<path d="M10.6 10.6L14 14" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>' +
                 '</svg>' +
                 '<input type="search" class="btnsets-filter section-filter" data-section-filter="' + esc(sec.id) + '"' +
-                  ' placeholder="필터" aria-label="' + esc(sec.filterLabel || sec.label) + '" autocomplete="off" spellcheck="false">' +
+                  ' placeholder="' + esc(sec.filterLabel || '검색') + '" aria-label="' + esc(sec.filterLabel || sec.label) + '" autocomplete="off" spellcheck="false">' +
                 '<button type="button" class="search-clear input-clear-btn" data-section-clear="' + esc(sec.id) + '" aria-label="검색어 지우기" hidden>&times;</button>' +
-              '</div>'
+                '<kbd class="search-kbd" aria-hidden="true">/</kbd>' +
+              '</div>' +
+              '<span class="context-title section-bar-title" hidden></span>'
             : '') +
           '<span class="result-count section-count"></span>' +
+          (sec.match
+            ? '<button type="button" class="inline-top-btn" data-scroll-top title="맨 위로" aria-label="맨 위로 이동" hidden>' +
+                '<svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">' +
+                  '<path d="M8 12.5V3.5M4 7.2L8 3.2l4 4" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>' +
+                '</svg>' +
+              '</button>'
+            : '') +
           '<span class="section-bar-extra"></span>' +
         '</div>' +
+        (sec.sidebar
+          ? '<div class="mobile-scope-bar sec-scope-bar" aria-label="탐색 범위">' +
+              '<div class="mobile-scope-left">' +
+                '<button type="button" class="mobile-scope-btn" data-sec-scope="' + esc(sec.id) + '" aria-haspopup="dialog" aria-controls="dat-sheet">' +
+                  '<span class="mobile-scope-label"></span>' +
+                  '<span class="mobile-scope-count mono"></span>' +
+                  '<span class="scope-caret" aria-hidden="true">▾</span>' +
+                '</button>' +
+              '</div>' +
+            '</div>'
+          : '') +
         '<div class="xsec-back-bar" hidden><button type="button" class="compact-btn xsec-back-btn" data-xsec-back>‹ 돌아가기</button></div>' +
         '<div class="section-body"></div>' +
         '<div class="btnsets-more-bar section-more" hidden>' +
@@ -4218,11 +4297,18 @@
         filterWrap: pane.querySelector('.section-filter-wrap'),
         filter: pane.querySelector('.section-filter'),
         filterClear: pane.querySelector('[data-section-clear]'),
+        barTitle: pane.querySelector('.section-bar-title'),
         count: pane.querySelector('.section-count'),
+        topBtn: pane.querySelector('[data-scroll-top]'),
         body: pane.querySelector('.section-body'),
         more: pane.querySelector('.section-more'),
         extra: pane.querySelector('.section-bar-extra'),
+        sideEl: pane.querySelector('.sec-side'),
         side: pane.querySelector('.sec-side .nav-list'),
+        scopeBar: pane.querySelector('.sec-scope-bar'),
+        scopeBtn: pane.querySelector('[data-sec-scope]'),
+        scopeLabel: pane.querySelector('.mobile-scope-label'),
+        scopeCount: pane.querySelector('.mobile-scope-count'),
         xsecBack: pane.querySelector('.xsec-back-bar')
       };
     }
@@ -4238,21 +4324,29 @@
     if (sec.narrow) list = sec.narrow(list);
     var limitBase = state.sectionLimit[sec.id] || MOBILE_BTNSET_PAGE;
     var limit = isMobileLayout() && !sec.noPaging ? Math.min(list.length, limitBase) : list.length;
+    state.sectionList[sec.id] = list;
     refs.body.innerHTML = sec.render(list.slice(0, limit), pq);
-    refs.count.textContent = q ? list.length.toLocaleString() + '건' : '';
     var hideFilter = (sec.id === 'triggers' && state.trg.mode === 'layout') ||
       (sec.id === 'iscript' && state.isc.mode === 'rules') ||
       (sec.id === 'ai' && state.ai.mode === 'rules');
+    refs.count.textContent = hideFilter ? '' : list.length.toLocaleString() + '건';
     if (refs.filterWrap) refs.filterWrap.hidden = hideFilter;
     if (refs.filter) refs.filter.hidden = hideFilter;
+    if (refs.barTitle) {
+      refs.barTitle.textContent = hideFilter ? (sec.id === 'triggers' ? '구조' : '규칙') : '';
+      refs.barTitle.hidden = !hideFilter;
+    }
     if (refs.filterClear && refs.filter) refs.filterClear.hidden = !refs.filter.value;
     if (refs.pane) refs.pane.classList.toggle('bar-hidden', hideFilter);
     refs.extra.innerHTML = sec.barExtra ? sec.barExtra() : '';
     if (refs.side) refs.side.innerHTML = sec.sidebar();
+    if (refs.scopeBar) renderSecScopeBar(sec.id);
     if (sec.afterRender) sec.afterRender(refs);
     attachSearchClear(refs.body);
+    secSyncFocusUI(sec.id);
     syncSectionDetailOverlay();
     updateStickyOffsets();
+    syncScrollTopBtn();
     var remaining = list.length - limit;
     refs.more.hidden = remaining <= 0;
   }
@@ -4271,28 +4365,26 @@
   function setSection(id, opts) {
     var options = opts || {};
     var sec = getSection(id) || SECTIONS[0];
+    var changed = state.section !== sec.id;
     if (els.sectionMenu && !els.sectionMenu.hidden) closeSectionMenu(false);
+    if (els.legendPopover && !els.legendPopover.hidden) closeOverlayDirect('legend', false);
+    if (changed) detachDetailOverlays();
+    if (isSidebarOpen()) closeOverlayDirect('sidebar', false);
     if (sec.id !== 'dict') {
-      if (!els.detailPanel.hidden) {
-        closeOverlayDirect('detail', false);
-        state.focusedId = null;  // v3.23: no outline left on a row whose panel is closed
-        syncRowSelectionUI();
-      }
-      if (els.sidebar.classList.contains('open')) closeOverlayDirect('sidebar', false);
       if (options.query !== undefined) state.sectionQuery[sec.id] = options.query;
       state.sectionLimit[sec.id] = MOBILE_BTNSET_PAGE;
       var refs = state.sectionPanes && state.sectionPanes[sec.id];
       if (refs && refs.filter) refs.filter.value = state.sectionQuery[sec.id] || '';
     }
-    var changed = state.section !== sec.id;
     state.section = sec.id;
     if (state.xsecBackSec && state.xsecBackSec !== sec.id) setXsecBack('');
     applySectionVisibility();
     if (sec.id !== 'dict') renderSection(sec);
     renderSectionTabs();
     if (options.updateHash !== false) {
-      if (options.replaceHash) replaceUrlHash(sec.id === 'dict' ? getNavHash() : sec.id);
-      else setUrlHash(sec.id === 'dict' ? getNavHash() : sec.id);
+      var nextHash = secItemHash(sec.id);
+      if (options.replaceHash) replaceUrlHash(nextHash);
+      else setUrlHash(nextHash);
     }
     if (changed && !state.scrollLocked) window.scrollTo(0, 0);
     syncLayoutClasses();
@@ -4307,39 +4399,788 @@
       return;
     }
     var hit = state.sectionHits[id] || 0;
-    setSection(id, { query: hit > 0 ? state.query.trim() : '', replaceHash: replaceHash });
+    var opts = { replaceHash: replaceHash };
+    if (hit > 0) opts.query = state.query.trim();
+    setSection(id, opts);
   }
 
-  /* PC sidebar (wider than 720px): the section's own choices as buttons, the same words as its toggle / table
-     picker (which the PC layout then hides). The same data attributes, so the section's click handler serves both. */
+  /* PC sidebar (>= 860px pinned, 721..859px drawer) & phone scope bar/sheet (<= 720px): one source of truth */
   function sideItems(items, attr, cur) {
+    var lblCls = arguments[3] ? 'nav-label mono' : 'nav-label';
     return items.map(function (it) {
       var on = it[0] === cur;
       var cnt = typeof it[2] === 'number' ? it[2].toLocaleString() : esc(String(it[2]));
       return '<button type="button" class="nav-item' + (on ? ' active' : '') + '" ' + attr + '="' + esc(it[0]) + '" aria-pressed="' + on + '">' +
-        '<span class="nav-label">' + esc(it[1]) + '</span>' + (it.length > 2 ? '<span class="nav-count">' + cnt + '</span>' : '') +
+        '<span class="' + lblCls + '">' + esc(it[1]) + '</span>' + (it.length > 2 ? '<span class="nav-count">' + cnt + '</span>' : '') +
       '</button>';
     }).join('');
   }
 
+  function secScopeItems(secId) {
+    if (secId === 'triggers') {
+      var items = [['layout', '구조'], ['cond', '조건', trgCount('cond')], ['act', '액션', trgCount('act')]];
+      if (state.isFull) items.push(['topics', '주제', topicList().length]);
+      return { title: '탐색 범위', attr: 'data-trg-mode', cur: state.trg.mode, mono: false, items: items };
+    }
+    if (secId === 'dat') {
+      var dItems = [];
+      state.datTables.forEach(function (t) { dItems.push([t.id, t.id + '.dat', t.rows]); });
+      return { title: '표', attr: 'data-dat-table', cur: state.dat.table, mono: true, items: dItems };
+    }
+    if (secId === 'chk') {
+      var groups = chkGroups(state.chkSections);
+      var cItems = [['', '전체', state.chkSections.length]];
+      for (var k = 0; k < groups.length; k++) {
+        cItems.push([groups[k].title, groups[k].title, groups[k].items.length]);
+      }
+      return { title: '탐색 범위', attr: 'data-chk-group', cur: state.chk.group, mono: false, items: cItems };
+    }
+    if (secId === 'iscript') {
+      return {
+        title: '탐색 범위', attr: 'data-isc-mode', cur: state.isc.mode, mono: false,
+        items: [['scripts', '스크립트', state.iscScripts.length], ['ops', '명령', state.iscOps.length], ['rules', '규칙']]
+      };
+    }
+    if (secId === 'ai') {
+      return {
+        title: '탐색 범위', attr: 'data-ai-mode', cur: state.ai.mode, mono: false,
+        items: [['scripts', '스크립트', state.aiScripts.length], ['ops', '명령', state.aiOps.length], ['rules', '규칙']]
+      };
+    }
+    return null;
+  }
+
   function trgSidebar() {
-    var items = [['layout', '구조'], ['cond', '조건', trgCount('cond')], ['act', '액션', trgCount('act')]];
-    if (state.isFull) items.push(['topics', '주제', topicList().length]);
-    return sideItems(items, 'data-trg-mode', state.trg.mode);
+    var cfg = secScopeItems('triggers');
+    return sideItems(cfg.items, cfg.attr, cfg.cur);
   }
 
   function datSidebar() {
-    var items = [];
-    state.datTables.forEach(function (t) { items.push([t.id, t.id, t.rows]); });
-    return sideItems(items, 'data-dat-table', state.dat.table);
+    var cfg = secScopeItems('dat');
+    return sideItems(cfg.items, cfg.attr, cfg.cur, true);
+  }
+
+  function chkSidebar() {
+    var cfg = secScopeItems('chk');
+    return sideItems(cfg.items, cfg.attr, cfg.cur);
   }
 
   function iscSidebar() {
-    return sideItems([['scripts', '스크립트', state.iscScripts.length], ['ops', '명령', state.iscOps.length], ['rules', '규칙']], 'data-isc-mode', state.isc.mode);
+    var cfg = secScopeItems('iscript');
+    return sideItems(cfg.items, cfg.attr, cfg.cur);
   }
 
   function aiSidebar() {
-    return sideItems([['scripts', '스크립트', state.aiScripts.length], ['ops', '명령', state.aiOps.length], ['rules', '규칙']], 'data-ai-mode', state.ai.mode);
+    var cfg = secScopeItems('ai');
+    return sideItems(cfg.items, cfg.attr, cfg.cur);
+  }
+
+  function renderSecScopeBar(secId) {
+    var refs = state.sectionPanes && state.sectionPanes[secId];
+    if (!refs || !refs.scopeLabel) return;
+    var cfg = secScopeItems(secId);
+    if (!cfg) return;
+    var curItem = null;
+    for (var i = 0; i < cfg.items.length; i++) {
+      if (cfg.items[i][0] === cfg.cur) { curItem = cfg.items[i]; break; }
+    }
+    if (!curItem) curItem = cfg.items[0];
+    refs.scopeLabel.textContent = curItem ? curItem[1] : '';
+    refs.scopeLabel.classList.toggle('mono', Boolean(cfg.mono));
+    if (refs.scopeCount) {
+      refs.scopeCount.textContent = (curItem && curItem.length > 2)
+        ? '(' + (typeof curItem[2] === 'number' ? curItem[2].toLocaleString() : curItem[2]) + ')'
+        : '';
+    }
+  }
+
+  function renderSecScopeSheet(secId) {
+    if (!els.datSheetBody) return;
+    var cfg = secScopeItems(secId);
+    if (!cfg) return;
+    if (els.datSheetTitle) els.datSheetTitle.textContent = cfg.title;
+    var nameCls = cfg.mono ? 'section-sheet-name mono' : 'section-sheet-name';
+    els.datSheetBody.innerHTML = cfg.items.map(function (it) {
+      var on = it[0] === cfg.cur;
+      var cnt = it.length > 2 ? (typeof it[2] === 'number' ? it[2].toLocaleString() : esc(String(it[2]))) : '';
+      return (
+        '<button type="button" class="section-sheet-item dat-sheet-item' + (on ? ' active' : '') + '" ' +
+          'data-sec-scope-sec="' + esc(secId) + '" data-sec-scope-val="' + esc(it[0]) + '" ' + cfg.attr + '="' + esc(it[0]) + '"' +
+          (on ? ' aria-current="true"' : '') + '>' +
+          '<span class="' + nameCls + '">' + esc(it[1]) + '</span>' +
+          (cnt ? '<span class="dat-sheet-n mono">' + cnt + '</span>' : '') +
+        '</button>'
+      );
+    }).join('');
+  }
+
+  function openSecScopeSheet(secId, opener) {
+    if (!els.datSheet) return;
+    renderSecScopeSheet(secId);
+    els.datSheet.hidden = false;
+    pushOverlayEntry('datsheet', opener || null, null);
+    syncLayoutClasses();
+    var cur = els.datSheetBody.querySelector('.dat-sheet-item.active');
+    if (cur) cur.focus();
+  }
+
+  function secPickScope(secId, val, opts) {
+    if (secId === 'triggers') {
+      var mode = (!state.isFull && val === 'topics') ? 'layout' : val;
+      if (mode === state.trg.mode) return false;
+      secSetSidebar('triggers', function () {
+        state.trg.mode = mode;
+        state.trg.sel = '';
+        state.trg.view = -1;
+      }, opts);
+      return true;
+    }
+    if (secId === 'dat') {
+      if (!state.datTables.has(val) || val === state.dat.table) return false;
+      secSetSidebar('dat', function () {
+        state.dat.table = val;
+        state.dat.stack = [];
+      }, opts);
+      return true;
+    }
+    if (secId === 'chk') {
+      if (val === state.chk.group) return false;
+      secSetSidebar('chk', function () {
+        state.chk.group = val;
+        state.chk.sel = '';
+      }, opts);
+      return true;
+    }
+    if (secId === 'iscript') {
+      if (val === state.isc.mode) return false;
+      secSetSidebar('iscript', function () {
+        state.isc.mode = val;
+        state.isc.stack = [];
+      }, opts);
+      return true;
+    }
+    if (secId === 'ai') {
+      if (val === state.ai.mode) return false;
+      secSetSidebar('ai', function () {
+        state.ai.mode = val;
+        state.ai.stack = [];
+      }, opts);
+      return true;
+    }
+    return false;
+  }
+
+  function secHandleSidePick(secId, val) {
+    var sideOpen = isSidebarOpen();
+    var sTop = state.overlayStack.length > 0 ? state.overlayStack[state.overlayStack.length - 1] : null;
+    var reuse = Boolean(sideOpen && sTop && sTop.type === 'sidebar' && sTop.pushed);
+    var cfg = secScopeItems(secId);
+    if (cfg && val === cfg.cur) {
+      if (sideOpen) closeMobileSidebar();
+      return;
+    }
+    if (sideOpen) closeOverlayDirect('sidebar', false);
+    secPickScope(secId, val, { replaceHash: reuse });
+  }
+
+  /* Unified section detail panel helpers: shared header bar (PC & mobile), item hashes, keyboard nav */
+  var CHK_GROUP_SLUGS = ['info', 'terrain', 'place', 'strings', 'allow', 'stats', 'triggers'];
+
+  function chkGroupTitles() {
+    return chkGroups(state.chkSections).map(function (g) { return g.title; });
+  }
+
+  function chkGroupSlug(title) {
+    var idx = chkGroupTitles().indexOf(title);
+    return idx >= 0 ? (CHK_GROUP_SLUGS[idx] || ('g' + (idx + 1))) : '';
+  }
+
+  function chkGroupFromSlug(slug) {
+    var titles = chkGroupTitles();
+    var idx = CHK_GROUP_SLUGS.indexOf(slug);
+    if (idx >= 0 && idx < titles.length) return titles[idx];
+    var m = /^g(\d+)$/.exec(slug || '');
+    if (m) {
+      var k = parseInt(m[1], 10) - 1;
+      if (k >= 0 && k < titles.length) return titles[k];
+    }
+    return null;
+  }
+
+  function detachDetailOverlays() {
+    for (var i = state.overlayStack.length - 1; i >= 0; i--) {
+      var t = state.overlayStack[i].type;
+      if (t === 'detail' || t === 'sec-detail') state.overlayStack.splice(i, 1);
+    }
+  }
+
+  function secHasDetail(secId) {
+    if (secId === 'triggers') return Boolean(state.trg.sel && state.trgOps.has(state.trg.sel));
+    if (secId === 'dat') return state.dat.stack.length > 0;
+    if (secId === 'chk') return Boolean(state.chk.sel && chkSection(state.chk.sel));
+    if (secId === 'tbl') return Boolean(state.tbl.sel > 0 && tblItem(state.tbl.sel));
+    if (secId === 'iscript') return state.isc.stack.length > 0;
+    if (secId === 'ai') return state.ai.stack.length > 0;
+    return false;
+  }
+
+  function secSelectedKey(secId) {
+    if (secId === 'triggers') return state.trg.sel || '';
+    if (secId === 'dat') {
+      var ds = state.dat.stack;
+      return ds.length && ds[0].t === state.dat.table ? String(ds[0].i) : '';
+    }
+    if (secId === 'chk') return state.chk.sel || '';
+    if (secId === 'tbl') return state.tbl.sel > 0 ? String(state.tbl.sel) : '';
+    if (secId === 'iscript') {
+      var is0 = state.isc.stack[0];
+      if (!is0) return '';
+      if (state.isc.mode === 'ops') return is0.k === 'op' ? String(is0.op) : '';
+      return is0.k === 'script' ? String(is0.s) : '';
+    }
+    if (secId === 'ai') {
+      var ai0 = state.ai.stack[0];
+      if (!ai0) return '';
+      if (state.ai.mode === 'ops') return ai0.k === 'op' ? String(ai0.op) : '';
+      return ai0.k === 'script' ? String(ai0.i) : '';
+    }
+    return '';
+  }
+
+  function secItemKey(secId, item) {
+    if (!item) return '';
+    if (secId === 'triggers') return item._key || '';
+    if (secId === 'dat') return String(item.i);
+    if (secId === 'chk') return item.id || '';
+    if (secId === 'tbl') return String(item.n);
+    if (secId === 'iscript') return state.isc.mode === 'ops' ? String(item.code) : String(item.id);
+    if (secId === 'ai') return state.ai.mode === 'ops' ? String(item.num) : String(item.idx);
+    return '';
+  }
+
+  function secActiveList(secId) {
+    if (secId === 'triggers' && (state.trg.mode === 'layout' || state.trg.mode === 'topics')) return [];
+    if (secId === 'iscript' && state.isc.mode === 'rules') return [];
+    if (secId === 'ai' && state.ai.mode === 'rules') return [];
+    return (state.sectionList && state.sectionList[secId]) || [];
+  }
+
+  function secItemPos(secId) {
+    var list = secActiveList(secId);
+    var key = secSelectedKey(secId);
+    if (!key || !list.length) return { idx: -1, total: list.length };
+    for (var i = 0; i < list.length; i++) {
+      if (secItemKey(secId, list[i]) === key) return { idx: i, total: list.length };
+    }
+    return { idx: -1, total: list.length };
+  }
+
+  function secDetailHead(opts) {
+    var pos = opts.pos || { idx: -1, total: 0 };
+    var prevDis = pos.idx <= 0;
+    var nextDis = pos.idx === -1 || pos.idx >= pos.total - 1;
+    var posDesktop = pos.idx === -1 ? '' : ((pos.idx + 1).toLocaleString() + ' / ' + pos.total.toLocaleString());
+    var posMobile = pos.idx === -1 ? '' : ((pos.idx + 1).toLocaleString() + '/' + pos.total.toLocaleString());
+    var backLabel = opts.backLabel || '';
+    var leftHtml;
+    if (backLabel) {
+      leftHtml =
+        '<div class="detail-nav desktop-detail-nav sec-step-nav">' +
+          '<button type="button" class="u-modal-back" ' + opts.backAttr + '>‹ ' + esc(backLabel) + '</button>' +
+        '</div>' +
+        '<button type="button" class="detail-back-btn mobile-only" ' + opts.backAttr + '>' +
+          '<svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">' +
+            '<path d="M10 3.5L5.5 8 10 12.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>' +
+          '</svg>' +
+          '<span class="sec-back-label">' + esc(backLabel) + '</span>' +
+        '</button>';
+    } else {
+      leftHtml =
+        '<div class="detail-nav desktop-detail-nav">' +
+          '<button type="button" class="icon-btn" data-sec-prev title="이전 행 (↑)" aria-label="이전 행"' + (prevDis ? ' disabled' : '') + '>' +
+            '<svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">' +
+              '<path d="M4 10l4-4 4 4" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>' +
+            '</svg>' +
+          '</button>' +
+          '<button type="button" class="icon-btn" data-sec-next title="다음 행 (↓)" aria-label="다음 행"' + (nextDis ? ' disabled' : '') + '>' +
+            '<svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">' +
+              '<path d="M4 6l4 4 4-4" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>' +
+            '</svg>' +
+          '</button>' +
+          '<span class="detail-pos">' + esc(posDesktop) + '</span>' +
+        '</div>' +
+        '<button type="button" class="detail-back-btn mobile-only" ' + opts.closeAttr + ' aria-label="목록으로 돌아가기">' +
+          '<svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">' +
+            '<path d="M10 3.5L5.5 8 10 12.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>' +
+          '</svg>' +
+          '<span>목록</span>' +
+        '</button>' +
+        '<div class="detail-mobile-pager mobile-only">' +
+          '<button type="button" class="detail-pager-btn" data-sec-prev aria-label="이전 행"' + (prevDis ? ' disabled' : '') + '>' +
+            '<svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">' +
+              '<path d="M10 3.5L5.5 8 10 12.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>' +
+            '</svg>' +
+          '</button>' +
+          '<span class="detail-pager-pos mono">' + esc(posMobile) + '</span>' +
+          '<button type="button" class="detail-pager-btn" data-sec-next aria-label="다음 행"' + (nextDis ? ' disabled' : '') + '>' +
+            '<svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">' +
+              '<path d="M6 3.5L10.5 8 6 12.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>' +
+            '</svg>' +
+          '</button>' +
+        '</div>';
+    }
+    return (
+      '<div class="detail-header trg-aside-head">' +
+        leftHtml +
+        '<button type="button" class="icon-btn desktop-detail-close" ' + opts.closeAttr + ' title="닫기 (Esc)" aria-label="상세 패널 닫기">' +
+          '<svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">' +
+            '<path d="M4 4l8 8M12 4l-8 8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>' +
+          '</svg>' +
+        '</button>' +
+      '</div>'
+    );
+  }
+
+  function secDetailTitleBlock(title, subHtml) {
+    return (
+      '<div class="detail-title-block trg-aside-title">' +
+        '<h2 class="detail-title trg-detail-title">' + esc(title) + '</h2>' +
+        (subHtml || '') +
+      '</div>'
+    );
+  }
+
+  function secNavHash(secId) {
+    if (secId === 'dict') return getNavHash();
+    if (secId === 'triggers') return 'triggers-' + state.trg.mode;
+    if (secId === 'dat') return 'dat-' + state.dat.table;
+    if (secId === 'chk') {
+      var slug = state.chk.group ? chkGroupSlug(state.chk.group) : '';
+      return slug ? ('chk-' + slug) : 'chk';
+    }
+    if (secId === 'tbl') return 'tbl';
+    if (secId === 'iscript') return 'iscript-' + state.isc.mode;
+    if (secId === 'ai') return 'ai-' + state.ai.mode;
+    return secId;
+  }
+
+  function secItemHash(secId) {
+    if (secId === 'dict') return (!els.detailPanel.hidden && state.selectedId) ? state.selectedId : getNavHash();
+    if (secId === 'triggers') {
+      var op = state.trg.sel ? state.trgOps.get(state.trg.sel) : null;
+      return op ? ('triggers-' + op._kind + '-' + op.code) : secNavHash('triggers');
+    }
+    if (secId === 'dat') {
+      var ds = state.dat.stack;
+      return ds.length ? ('dat-' + ds[0].t + '-' + ds[0].i) : secNavHash('dat');
+    }
+    if (secId === 'chk') {
+      var cs = chkSection(state.chk.sel);
+      if (!cs) return secNavHash('chk');
+      var slug = state.chk.group ? chkGroupSlug(state.chk.group) : '';
+      return slug ? ('chk-' + slug + '-' + cs.id) : ('chk-' + cs.id);
+    }
+    if (secId === 'tbl') {
+      return (state.tbl.sel > 0 && tblItem(state.tbl.sel)) ? ('tbl-' + state.tbl.sel) : 'tbl';
+    }
+    if (secId === 'iscript') {
+      var ie = state.isc.stack[0];
+      if (!ie) return secNavHash('iscript');
+      if (ie.k === 'op') return 'iscript-ops-0x' + iscHex2(ie.op);
+      return 'iscript-scripts-' + ie.s;
+    }
+    if (secId === 'ai') {
+      var ae = state.ai.stack[0];
+      if (!ae) return secNavHash('ai');
+      if (ae.k === 'op') return 'ai-ops-' + ae.op;
+      var sc = state.aiScripts[ae.i];
+      return sc ? ('ai-scripts-' + sc.code) : secNavHash('ai');
+    }
+    return secId;
+  }
+
+  function parseSectionHash(raw) {
+    if (!raw) return null;
+    var exact = getSection(raw);
+    if (exact && exact.id !== 'dict') return { sec: exact.id, bare: true };
+    if (raw.indexOf('triggers-') === 0) {
+      var tr = raw.slice(9);
+      if (tr === 'layout' || tr === 'cond' || tr === 'act' || tr === 'topics') {
+        return { sec: 'triggers', mode: (!state.isFull && tr === 'topics') ? 'layout' : tr, sel: '' };
+      }
+      var tm = /^(cond|act)-(\d+)$/.exec(tr);
+      if (tm) {
+        var tk = tm[1] + ':' + parseInt(tm[2], 10);
+        return { sec: 'triggers', mode: tm[1], sel: state.trgOps.has(tk) ? tk : '' };
+      }
+      if (tr.indexOf('cond-') === 0) return { sec: 'triggers', mode: 'cond', sel: '' };
+      if (tr.indexOf('act-') === 0) return { sec: 'triggers', mode: 'act', sel: '' };
+      return { sec: 'triggers', sel: '' };
+    }
+    if (raw.indexOf('dat-') === 0) {
+      var dr = raw.slice(4);
+      var dd = dr.indexOf('-');
+      var dt = dd < 0 ? dr : dr.slice(0, dd);
+      var di = dd < 0 ? '' : dr.slice(dd + 1);
+      if (!state.datTables.has(dt)) return { sec: 'dat', item: -1 };
+      if (!di) return { sec: 'dat', table: dt, item: -1 };
+      if (/^\d+$/.test(di)) {
+        var dn = parseInt(di, 10);
+        var tblObj = state.datTables.get(dt);
+        return { sec: 'dat', table: dt, item: (dn >= 0 && dn < tblObj.rows) ? dn : -1 };
+      }
+      return { sec: 'dat', table: dt, item: -1 };
+    }
+    if (raw.indexOf('chk-') === 0) {
+      var cr = raw.slice(4);
+      var cd = cr.indexOf('-');
+      if (cd >= 0) {
+        var cg = chkGroupFromSlug(cr.slice(0, cd));
+        var cid = cr.slice(cd + 1);
+        if (cg !== null) {
+          var cs = chkSection(cid);
+          return { sec: 'chk', group: cg, sel: (cs && cs.group === cg) ? cs.id : '' };
+        }
+        return { sec: 'chk', group: '', sel: '' };
+      }
+      var cgOnly = chkGroupFromSlug(cr);
+      if (cgOnly !== null) return { sec: 'chk', group: cgOnly, sel: '' };
+      return { sec: 'chk', group: '', sel: chkSection(cr) ? cr : '' };
+    }
+    if (raw.indexOf('tbl-') === 0) {
+      var tbr = raw.slice(4);
+      if (/^\d+$/.test(tbr)) {
+        var tn = parseInt(tbr, 10);
+        return { sec: 'tbl', sel: tblItem(tn) ? tn : 0 };
+      }
+      return { sec: 'tbl', sel: 0 };
+    }
+    if (raw.indexOf('iscript-') === 0) {
+      var ir = raw.slice(8);
+      if (ir === 'scripts' || ir === 'ops' || ir === 'rules') return { sec: 'iscript', mode: ir, entry: null };
+      if (ir.indexOf('scripts-') === 0) {
+        var isStr = ir.slice(8);
+        var isId = /^\d+$/.test(isStr) ? parseInt(isStr, 10) : -1;
+        return { sec: 'iscript', mode: 'scripts', entry: state.iscById.has(isId) ? { k: 'script', s: isId } : null };
+      }
+      if (ir.indexOf('ops-') === 0) {
+        var ioStr = ir.slice(4);
+        var ioNum = /^0x[0-9a-f]+$/i.test(ioStr) ? parseInt(ioStr, 16) : (/^\d+$/.test(ioStr) ? parseInt(ioStr, 10) : -1);
+        return { sec: 'iscript', mode: 'ops', entry: (ioNum >= 0 && state.iscOps[ioNum]) ? { k: 'op', op: ioNum } : null };
+      }
+      return { sec: 'iscript', entry: null };
+    }
+    if (raw.indexOf('ai-') === 0) {
+      var ar = raw.slice(3);
+      if (ar === 'scripts' || ar === 'ops' || ar === 'rules') return { sec: 'ai', mode: ar, entry: null };
+      if (ar.indexOf('scripts-') === 0) {
+        var asCode = ar.slice(8);
+        var aSc = state.aiByCode[asCode];
+        return { sec: 'ai', mode: 'scripts', entry: aSc ? { k: 'script', i: aSc.idx } : null };
+      }
+      if (ar.indexOf('ops-') === 0) {
+        var aoStr = ar.slice(4);
+        var aoNum = /^\d+$/.test(aoStr) ? parseInt(aoStr, 10) : -1;
+        return { sec: 'ai', mode: 'ops', entry: (aoNum >= 0 && state.aiOps[aoNum]) ? { k: 'op', op: aoNum } : null };
+      }
+      return { sec: 'ai', entry: null };
+    }
+    return null;
+  }
+
+  function secRefreshPanel(secId) {
+    if (secId === 'triggers') trgRefreshPanel();
+    else if (secId === 'dat') datRefreshPanel();
+    else if (secId === 'chk') chkRefreshPanel();
+    else if (secId === 'tbl') tblRefreshPanel();
+    else if (secId === 'iscript') iscRefreshPanel();
+    else if (secId === 'ai') aiRefreshPanel();
+    syncLayoutClasses();
+  }
+
+  function secClearDetail(secId) {
+    if (secId === 'triggers') { state.trg.sel = ''; state.trg.view = -1; }
+    else if (secId === 'dat') { state.dat.stack = []; }
+    else if (secId === 'chk') { state.chk.sel = ''; }
+    else if (secId === 'tbl') { state.tbl.sel = 0; }
+    else if (secId === 'iscript') { state.isc.stack = []; }
+    else if (secId === 'ai') { state.ai.stack = []; }
+    if (state.sectionFocus) state.sectionFocus[secId] = '';
+    secRefreshPanel(secId);
+    secSyncFocusUI(secId);
+  }
+
+  function secRowSelector(secId, key, compact) {
+    var ek = CSS.escape(String(key));
+    if (secId === 'triggers') return (compact ? '.trg-item' : 'tr') + '[data-trg-op="' + ek + '"]';
+    if (secId === 'dat') return (compact ? '.dat-item' : 'tr') + '[data-dat-row="' + ek + '"]';
+    if (secId === 'chk') return (compact ? '.chk-item' : 'tr') + '[data-chk-sec="' + ek + '"]';
+    if (secId === 'tbl') return (compact ? '.tbl-item' : 'tr') + '[data-tbl-row="' + ek + '"]';
+    if (secId === 'iscript') {
+      var iAttr = state.isc.mode === 'ops' ? 'data-isc-opl' : 'data-isc-script';
+      return (compact ? '.isc-item' : 'tr') + '[' + iAttr + '="' + ek + '"]';
+    }
+    if (secId === 'ai') {
+      var aAttr = state.ai.mode === 'ops' ? 'data-ai-opl' : 'data-ai-script';
+      return (compact ? '.isc-item' : 'tr') + '[' + aAttr + '="' + ek + '"]';
+    }
+    return '';
+  }
+
+  function secEnsureRowVisible(secId, key) {
+    if (key === '' || key === null || key === undefined) return;
+    var refs = state.sectionPanes && state.sectionPanes[secId];
+    if (!refs || !refs.body) return;
+    var sk = String(key);
+    if (secId === 'dat') {
+      var dIdx = -1;
+      for (var i = 0; i < state.dat.list.length; i++) {
+        if (String(state.dat.list[i].i) === sk) { dIdx = i; break; }
+      }
+      if (dIdx !== -1) {
+        while (dIdx >= state.dat.shown && state.dat.shown < state.dat.list.length) datAppendBatch();
+      }
+    } else if (secId === 'tbl') {
+      var tIdx = -1;
+      for (var j = 0; j < state.tbl.list.length; j++) {
+        if (String(state.tbl.list[j].n) === sk) { tIdx = j; break; }
+      }
+      if (tIdx !== -1) {
+        while (tIdx >= state.tbl.shown && state.tbl.shown < state.tbl.list.length) tblAppendBatch();
+      }
+    }
+    var sel = secRowSelector(secId, sk, trgIsCompact());
+    var el = sel ? refs.body.querySelector(sel) : null;
+    if (el && el.scrollIntoView) el.scrollIntoView({ block: 'nearest' });
+  }
+
+  function secSyncFocusUI(secId) {
+    var refs = state.sectionPanes && state.sectionPanes[secId];
+    if (!refs || !refs.body) return;
+    var prev = refs.body.querySelectorAll('tr.kbd-focus');
+    for (var i = 0; i < prev.length; i++) prev[i].classList.remove('kbd-focus');
+    var fk = state.sectionFocus && state.sectionFocus[secId];
+    if (!fk || fk === secSelectedKey(secId)) return;
+    var sel = secRowSelector(secId, fk, false);
+    var tr = sel ? refs.body.querySelector(sel) : null;
+    if (tr) tr.classList.add('kbd-focus');
+  }
+
+  function secOpenItem(secId, spec, pushHistory, opener) {
+    var fromOther = state.section !== secId;
+    var wasOpen = !fromOther && secHasDetail(secId);
+    var modeChanged = false;
+    if (secId === 'triggers') {
+      var op = state.trgOps.get(spec);
+      if (!op) return;
+      if (state.trg.mode !== op._kind) { state.trg.mode = op._kind; modeChanged = true; }
+      state.trg.sel = op._key;
+      state.trg.view = -1;
+      state.trg.vq = '';
+    } else if (secId === 'dat') {
+      var dStack = Array.isArray(spec) ? spec : [spec];
+      if (!dStack.length || !state.datTables.has(dStack[0].t)) return;
+      if (state.dat.table !== dStack[0].t) { state.dat.table = dStack[0].t; modeChanged = true; }
+      state.dat.stack = dStack;
+    } else if (secId === 'chk') {
+      var cs = chkSection(spec);
+      if (!cs) return;
+      if (state.chk.group && cs.group !== state.chk.group) { state.chk.group = ''; modeChanged = true; }
+      state.chk.sel = cs.id;
+    } else if (secId === 'tbl') {
+      if (!tblItem(spec)) return;
+      state.tbl.sel = spec;
+    } else if (secId === 'iscript') {
+      var iStack = Array.isArray(spec) ? spec : [spec];
+      if (!iStack.length) return;
+      var iMode = iStack[0].k === 'op' ? 'ops' : 'scripts';
+      if (state.isc.mode !== iMode) { state.isc.mode = iMode; modeChanged = true; }
+      state.isc.more = false;
+      state.isc.stack = iStack;
+    } else if (secId === 'ai') {
+      var aStack = Array.isArray(spec) ? spec : [spec];
+      if (!aStack.length) return;
+      var aMode = aStack[0].k === 'op' ? 'ops' : 'scripts';
+      if (state.ai.mode !== aMode) { state.ai.mode = aMode; modeChanged = true; }
+      state.ai.more = false;
+      state.ai.stack = aStack;
+    } else {
+      return;
+    }
+
+    state.sectionFocus[secId] = secSelectedKey(secId);
+    if (fromOther) {
+      setSection(secId, { updateHash: false });
+    } else if (modeChanged) {
+      renderSection(getSection(secId));
+    } else {
+      secRefreshPanel(secId);
+    }
+    secSyncFocusUI(secId);
+
+    var hashVal = secItemHash(secId);
+    if (pushHistory !== false) {
+      if (!wasOpen) {
+        pushOverlayEntry('sec-detail', opener || document.activeElement, hashVal);
+        var dTop = state.overlayStack[state.overlayStack.length - 1];
+        if (dTop && dTop.type === 'sec-detail') {
+          dTop.sec = secId;
+          if (fromOther) dTop.fromOther = true;
+        }
+      } else {
+        replaceUrlHash(hashVal);
+      }
+    }
+    syncLayoutClasses();
+  }
+
+  function closeSecDetail(secId, useHistory) {
+    if (!secHasDetail(secId)) return;
+    if (useHistory !== false) requestCloseOverlay('sec-detail');
+    else closeOverlayDirect('sec-detail', false);
+  }
+
+  function secItemToSpec(secId, item) {
+    if (secId === 'triggers') return item._key;
+    if (secId === 'dat') return [{ t: state.dat.table, i: item.i }];
+    if (secId === 'chk') return item.id;
+    if (secId === 'tbl') return item.n;
+    if (secId === 'iscript') return [state.isc.mode === 'ops' ? { k: 'op', op: item.code } : { k: 'script', s: item.id }];
+    if (secId === 'ai') return [state.ai.mode === 'ops' ? { k: 'op', op: item.num } : { k: 'script', i: item.idx }];
+    return null;
+  }
+
+  function secNavigateDetail(secId, delta) {
+    var list = secActiveList(secId);
+    if (!list.length) return;
+    var pos = secItemPos(secId);
+    if (pos.idx === -1) return;
+    var nextIdx = pos.idx + delta;
+    if (nextIdx < 0 || nextIdx >= list.length) return;
+    var target = list[nextIdx];
+    var spec = secItemToSpec(secId, target);
+    if (spec === null) return;
+    secOpenItem(secId, spec, true);
+    secEnsureRowVisible(secId, secItemKey(secId, target));
+  }
+
+  function secMoveKeyboardFocus(secId, delta) {
+    var list = secActiveList(secId);
+    if (!list.length) return;
+    if (secHasDetail(secId)) {
+      secNavigateDetail(secId, delta);
+      return;
+    }
+    var fk = (state.sectionFocus && state.sectionFocus[secId]) || '';
+    var curIdx = -1;
+    if (fk) {
+      for (var i = 0; i < list.length; i++) {
+        if (secItemKey(secId, list[i]) === fk) { curIdx = i; break; }
+      }
+    }
+    var nextIdx = curIdx === -1
+      ? (delta > 0 ? 0 : list.length - 1)
+      : Math.max(0, Math.min(list.length - 1, curIdx + delta));
+    var target = list[nextIdx];
+    var nextKey = secItemKey(secId, target);
+    state.sectionFocus[secId] = nextKey;
+    secEnsureRowVisible(secId, nextKey);
+    secSyncFocusUI(secId);
+  }
+
+  function secSetSidebar(secId, changeFn, opts) {
+    var options = opts || {};
+    detachDetailOverlays();
+    changeFn();
+    state.sectionFocus[secId] = '';
+    var sec = getSection(secId);
+    if (sec && state.section === secId) renderSection(sec);
+    if (!state.scrollLocked) window.scrollTo(0, 0);
+    if (options.updateHash !== false) {
+      var h = secNavHash(secId);
+      if (options.replaceHash) replaceUrlHash(h);
+      else setUrlHash(h);
+    }
+    syncLayoutClasses();
+  }
+
+  function applySectionHash(p) {
+    var secId = p.sec;
+    var secChanged = state.section !== secId;
+    var sideChanged = false;
+    var itemChanged = false;
+    var hasItem = false;
+
+    if (secId === 'triggers') {
+      var trgMode = p.mode || (p.bare ? 'cond' : state.trg.mode);
+      if (trgMode !== state.trg.mode) { state.trg.mode = trgMode; sideChanged = true; }
+      var nextTrgSel = p.sel || '';
+      if (nextTrgSel !== state.trg.sel || state.trg.view !== -1) {
+        state.trg.sel = nextTrgSel;
+        state.trg.view = -1;
+        state.trg.vq = '';
+        itemChanged = true;
+      }
+      hasItem = Boolean(state.trg.sel);
+    } else if (secId === 'dat') {
+      var defDat = state.datTables.has('units') ? 'units' : state.dat.table;
+      var datTbl = p.table || (p.bare ? defDat : state.dat.table);
+      if (datTbl !== state.dat.table) { state.dat.table = datTbl; sideChanged = true; }
+      var nextDat = (p.table && p.item >= 0) ? [{ t: p.table, i: p.item }] : [];
+      var curDatKey = secSelectedKey('dat');
+      var nextDatKey = nextDat.length ? String(nextDat[0].i) : '';
+      if (curDatKey !== nextDatKey || state.dat.stack.length !== nextDat.length) {
+        state.dat.stack = nextDat;
+        itemChanged = true;
+      }
+      hasItem = nextDat.length > 0;
+    } else if (secId === 'chk') {
+      var chkGrp = p.group !== undefined ? p.group : (p.bare ? '' : state.chk.group);
+      if (chkGrp !== state.chk.group) { state.chk.group = chkGrp; sideChanged = true; }
+      var nextChkSel = p.sel || '';
+      if (nextChkSel !== state.chk.sel) { state.chk.sel = nextChkSel; itemChanged = true; }
+      hasItem = Boolean(state.chk.sel);
+    } else if (secId === 'tbl') {
+      var nextTblSel = p.sel || 0;
+      if (nextTblSel !== state.tbl.sel) { state.tbl.sel = nextTblSel; itemChanged = true; }
+      hasItem = state.tbl.sel > 0;
+    } else if (secId === 'iscript') {
+      var iscMode = p.mode || (p.bare ? 'scripts' : state.isc.mode);
+      if (iscMode !== state.isc.mode) { state.isc.mode = iscMode; sideChanged = true; }
+      var nextIsc = p.entry ? [p.entry] : [];
+      var curIsc = state.isc.stack[0];
+      var iscDiff = (nextIsc.length !== state.isc.stack.length) ||
+        (nextIsc.length && (!curIsc || curIsc.k !== nextIsc[0].k || curIsc.s !== nextIsc[0].s || curIsc.op !== nextIsc[0].op));
+      if (iscDiff) { state.isc.stack = nextIsc; state.isc.more = false; itemChanged = true; }
+      hasItem = nextIsc.length > 0;
+    } else if (secId === 'ai') {
+      var aiMode = p.mode || (p.bare ? 'scripts' : state.ai.mode);
+      if (aiMode !== state.ai.mode) { state.ai.mode = aiMode; sideChanged = true; }
+      var nextAi = p.entry ? [p.entry] : [];
+      var curAi = state.ai.stack[0];
+      var aiDiff = (nextAi.length !== state.ai.stack.length) ||
+        (nextAi.length && (!curAi || curAi.k !== nextAi[0].k || curAi.i !== nextAi[0].i || curAi.op !== nextAi[0].op));
+      if (aiDiff) { state.ai.stack = nextAi; state.ai.more = false; itemChanged = true; }
+      hasItem = nextAi.length > 0;
+    }
+
+    if (secChanged) {
+      setSection(secId, { updateHash: false });
+    } else if (sideChanged) {
+      detachDetailOverlays();
+      renderSection(getSection(secId));
+    } else if (itemChanged) {
+      if (!hasItem) detachDetailOverlays();
+      secRefreshPanel(secId);
+    } else {
+      return;
+    }
+    if (hasItem) {
+      var selKey = secSelectedKey(secId);
+      state.sectionFocus[secId] = selKey;
+      secEnsureRowVisible(secId, selKey);
+    }
+    syncLayoutClasses();
   }
 
   /* Download section: one card (zip name, the screen language's JSON count and size, 받기); 받기 opens the 받을 파일 window
@@ -4729,26 +5570,7 @@
   }
 
   function trgIsCompact() {
-    return window.innerWidth <= TRG_COMPACT_MAX;
-  }
-
-  function trgBarExtra() {
-    var modes = [
-      ['layout', '구조'],
-      ['cond', '조건 <span class="mono">' + trgCount('cond') + '</span>'],
-      ['act', '액션 <span class="mono">' + trgCount('act') + '</span>'],
-      ['topics', '주제 <span class="mono">' + topicList().length + '</span>']
-    ];
-    if (!state.isFull) modes.pop();
-    var html = '';
-    for (var i = 0; i < modes.length; i++) {
-      var on = state.trg.mode === modes[i][0];
-      html +=
-        '<button type="button" class="segmented-btn' + (on ? ' active' : '') + '" data-trg-mode="' + modes[i][0] + '" aria-pressed="' + on + '">' +
-          modes[i][1] +
-        '</button>';
-    }
-    return '<div class="segmented trg-seg" role="group" aria-label="보기">' + html + '</div>';
+    return isMobileLayout();
   }
 
   // Row marks are the exceptions only: CP (effect on current player's PC only) and 대기 (waits)
@@ -4762,7 +5584,7 @@
   }
 
   function trgHeadSub(op) {
-    return '<div class="trg-ko">' + esc(op.ko) + '</div>' +
+    return '<div class="detail-subtitle trg-ko">' + esc(op.ko) + '</div>' +
       '<div class="trg-tag" data-tr-tpl="' + TRG_KIND_LABEL[op._kind] + ' {n}">' + TRG_KIND_LABEL[op._kind] + ' <span class="mono">' + op.code + '</span></div>';
   }
 
@@ -4887,18 +5709,16 @@
     return trgValueItems(arg).length > TRG_VALUES_FILTER_MIN;
   }
 
-  // PC right panel: the detail, or (after a value cell) that argument's value list with '‹ <name>' back
+  // Detail panel (PC docked / mobile full-screen): the detail, or (on PC after a value cell) that argument's value list
   function trgPanel(op) {
-    var arg = state.trg.view >= 0 ? op.args[state.trg.view] : null;
+    var arg = !trgIsCompact() && state.trg.view >= 0 ? op.args[state.trg.view] : null;
     if (!trgValueTable(arg)) arg = null;
-    var headMain = arg
-      ? '<button type="button" class="u-modal-back" data-trg-back>‹ ' + esc(op.name) + '</button>' +
-        '<h2 class="trg-detail-title">' + esc(arg.name) + '</h2>' +
-        trgValuesHeadSub(arg) + topicLinks('list:' + arg.list)
-      : '<h2 class="trg-detail-title">' + esc(op.name) + '</h2>' + trgHeadSub(op);
+    var titleBlock = arg
+      ? secDetailTitleBlock(arg.name, trgValuesHeadSub(arg) + topicLinks('list:' + arg.list))
+      : secDetailTitleBlock(op.name, trgHeadSub(op));
     var body = arg
       ? (trgValuesFilterNeeded(arg)
-          ? '<input type="search" class="u-modal-search trg-vfilter" data-trg-vfilter placeholder="필터" aria-label="필터"' +
+          ? '<input type="search" class="u-modal-search trg-vfilter" data-trg-vfilter placeholder="검색" aria-label="검색"' +
             ' autocomplete="off" spellcheck="false" value="' + esc(state.trg.vq) + '">'
           : '') +
         '<div class="trg-vbody">' + trgValuesList(arg, state.trg.vq) + '</div>'
@@ -4906,15 +5726,13 @@
     return (
       '<aside class="trg-aside" aria-label="' + esc(arg ? arg.name : op.name) + '">' +
         DETAIL_RESIZER_HTML +
-        '<div class="trg-aside-head">' +
-          '<div class="trg-aside-title">' + headMain + '</div>' +
-          '<button type="button" class="icon-btn" data-trg-close aria-label="닫기">' +
-            '<svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">' +
-              '<path d="M4 4l8 8M12 4l-8 8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>' +
-            '</svg>' +
-          '</button>' +
-        '</div>' +
-        '<div class="trg-aside-body">' + body + '</div>' +
+        secDetailHead({
+          closeAttr: 'data-trg-close',
+          backAttr: 'data-trg-back',
+          backLabel: arg ? op.name : '',
+          pos: secItemPos('triggers')
+        }) +
+        '<div class="trg-aside-body detail-body">' + titleBlock + body + '</div>' +
       '</aside>'
     );
   }
@@ -5032,6 +5850,7 @@
   function trgRender(list) {
     if (state.trg.mode === 'layout') return trgLayoutHtml(list);
     if (state.trg.mode === 'topics') {  // v3.23: one line per topic title; a line opens its window
+      if (!list.length) return '<div class="empty-state">일치 없음</div>';
       return '<div class="trg-card trg-topic-list" data-tr-sec="topics">' + list.map(function (tp) {
         return '<button type="button" class="isc-row" data-open-topic="' + esc(tp.id) + '"><span class="isc-row-name">' + esc(tp.title) +
           '</span><span class="isc-row-go">›</span></button>';
@@ -5057,23 +5876,23 @@
       trs +=
         '<tr class="trg-tr' + (on ? ' selected' : '') + '" data-trg-op="' + esc(op._key) + '" tabindex="0">' +
           '<td class="trg-no mono">' + op.code + '</td>' +
-          '<td><span class="trg-name">' + esc(op.name) + '</span> <span class="trg-ko">' + esc(op.ko) + '</span></td>' +
+          '<td><span class="trg-name" title="' + esc(op.name) + '">' + esc(op.name) + '</span> <span class="trg-ko"' + (op.ko ? ' title="' + esc(op.ko) + '"' : '') + '>' + esc(op.ko) + '</span></td>' +
           '<td class="trg-args mono">' + esc(args) + '</td>' +
           '<td class="trg-marks">' + marks + '</td>' +
         '</tr>';
     }
-    if (!list.length) return '<div class="u-modal-empty">일치 없음</div>';
     var sel = state.trg.sel ? state.trgOps.get(state.trg.sel) : null;
     return (
       '<div class="trg-split' + (sel ? ' has-detail' : '') + '">' +
         '<div class="trg-main">' +
-          '<div class="trg-list">' + cards + '</div>' +
+          (list.length ? '<div class="trg-list">' + cards + '</div>' : '') +
           '<div class="section-table-wrap trg-table-wrap">' +
             '<table class="sec-table trg-table">' +
               '<thead><tr><th>번호</th><th>이름</th><th>인자</th><th></th></tr></thead>' +
               '<tbody>' + trs + '</tbody>' +
             '</table>' +
           '</div>' +
+          (!list.length ? '<div class="empty-state">일치 없음</div>' : '') +
         '</div>' +
         (sel ? trgPanel(sel) : '') +
       '</div>'
@@ -5085,7 +5904,7 @@
     if (sec && state.section === 'triggers') renderSection(sec);
   }
 
-  // PC: redraw only the right panel and row mark so scroll and selection stay put
+  // Redraw only the detail panel and row mark so scroll and selection stay put
   function trgRefreshPanel() {
     var refs = state.sectionPanes && state.sectionPanes.triggers;
     var split = refs ? refs.body.querySelector('.trg-split') : null;
@@ -5094,7 +5913,7 @@
       return;
     }
     var old = split.querySelector('.trg-aside');
-    var sel = !trgIsCompact() && state.trg.sel ? state.trgOps.get(state.trg.sel) : null;
+    var sel = state.trg.sel ? state.trgOps.get(state.trg.sel) : null;
     if (old) old.remove();
     if (sel) {
       split.insertAdjacentHTML('beforeend', trgPanel(sel));
@@ -5111,38 +5930,23 @@
     if (body) body.scrollTop = 0;
   }
 
-  function trgOpenSheet(op, opener) {
-    state.trg.sheetOp = op._key;
-    state.trg.sheetArg = -1;
-    openModal({
-      title: op.name,
-      subtitleHtml: trgHeadSub(op),
-      body: '<div class="trg-detail-body">' + trgDetailBody(op) + '</div>',
-      size: 'md',
-      tall: true,
-      opener: opener
-    });
-  }
-
-  // Mobile: the same sheet turns into the argument's value list; '‹ <name>' goes back to the detail
+  // Mobile: value list opens as a bottom sheet over the full-screen detail
   function trgOpenValues(op, argIdx, opener) {
     var arg = op.args[argIdx];
     if (!trgValueTable(arg)) return;
-    state.trg.sheetOp = op._key;
-    state.trg.sheetArg = argIdx;
+    state.trg.view = argIdx;
     var withFilter = trgValuesFilterNeeded(arg);
     openModal({
       title: arg.name,
       subtitleHtml: trgValuesHeadSub(arg) + topicLinks('list:' + arg.list),
-      back: op.name,
-      onBack: function () { trgOpenSheet(op); },
       toolbar: withFilter
-        ? '<input type="search" class="u-modal-search" id="u-trg-vfilter" placeholder="필터" aria-label="필터" autocomplete="off" spellcheck="false">'
+        ? '<input type="search" class="u-modal-search" id="u-trg-vfilter" placeholder="검색" aria-label="검색" autocomplete="off" spellcheck="false">'
         : '',
       body: trgValuesList(arg, ''),
       size: 'md',
       tall: true,
       opener: opener,
+      onClose: function () { state.trg.view = -1; },
       onMount: function (tb, bd) {
         var inp = tb.querySelector('#u-trg-vfilter');
         if (!inp) return;
@@ -5187,20 +5991,11 @@
   function trgHandleClick(e) {
     var modeBtn = e.target.closest('[data-trg-mode]');
     if (modeBtn) {
-      var mode = modeBtn.getAttribute('data-trg-mode');
-      if (!state.isFull && mode === 'topics') mode = 'layout';
-      if (mode !== state.trg.mode) {
-        state.trg.mode = mode;
-        state.trg.sel = '';
-        trgRerender();
-        if (!state.scrollLocked) window.scrollTo(0, 0);
-      }
+      secHandleSidePick('triggers', modeBtn.getAttribute('data-trg-mode'));
       return true;
     }
     if (e.target.closest('[data-trg-close]')) {
-      state.trg.sel = '';
-      state.trg.view = -1;
-      trgRefreshPanel();
+      closeSecDetail('triggers', true);
       return true;
     }
     if (e.target.closest('[data-trg-back]')) {
@@ -5215,9 +6010,15 @@
     }
     var argBtn = e.target.closest('[data-trg-arg]');
     if (argBtn) {
-      state.trg.view = parseInt(argBtn.getAttribute('data-trg-arg'), 10);
-      state.trg.vq = '';
-      trgRefreshPanel();
+      var argIdx = parseInt(argBtn.getAttribute('data-trg-arg'), 10);
+      if (trgIsCompact()) {
+        var curOp = state.trgOps.get(state.trg.sel);
+        if (curOp) trgOpenValues(curOp, argIdx, argBtn);
+      } else {
+        state.trg.view = argIdx;
+        state.trg.vq = '';
+        trgRefreshPanel();
+      }
       return true;
     }
     var rowLink = e.target.closest('[data-trg-row]');
@@ -5229,13 +6030,7 @@
     if (opEl) {
       var op = state.trgOps.get(opEl.getAttribute('data-trg-op'));
       if (!op) return true;
-      if (trgIsCompact()) {
-        trgOpenSheet(op, opEl);
-      } else {
-        state.trg.sel = op._key;
-        state.trg.view = -1;
-        trgRefreshPanel();
-      }
+      secOpenItem('triggers', op._key, true, opEl);
       return true;
     }
     return false;
@@ -5479,8 +6274,43 @@
       (o[2]
         ? '<div class="detail-section"><div class="detail-sec-title">끝나는 때</div><div class="trg-card"><p class="trg-p">' + datOrderText(o[2]) + '</p></div></div>'
         : '') +
-      (t.orderNotes || []).map(function (n) {
-        return '<p class="dat-order-note"><span>' + esc(n[0]) + '</span>: ' + datOrderText(n[1]) + '</p>';
+    '</div>';
+  }
+
+  // Expand a table's hardcoded quirks once on first use: item index -> [rule, ...] in file order
+  function datHardcodedFor(t, i) {
+    if (!Array.isArray(t.hardcoded) || !t.hardcoded.length) return null;
+    if (!t._hardById) {
+      var map = new Array(t.rows);
+      for (var r = 0; r < t.hardcoded.length; r++) {
+        var rule = t.hardcoded[r];
+        var parts = String(rule[0]).split(',');
+        for (var p = 0; p < parts.length; p++) {
+          var dash = parts[p].indexOf('-');
+          var lo = dash < 0 ? parseInt(parts[p], 10) : parseInt(parts[p].slice(0, dash), 10);
+          var hi = dash < 0 ? lo : parseInt(parts[p].slice(dash + 1), 10);
+          for (var id = lo; id <= hi; id++) {
+            if (!map[id]) map[id] = [];
+            map[id].push(rule);
+          }
+        }
+      }
+      t._hardById = map;
+    }
+    var list = t._hardById[i];
+    return list && list.length ? list : null;
+  }
+
+  function datHardcodedHtml(t, i) {
+    var list = datHardcodedFor(t, i);
+    if (!list) return '';
+    return '<div class="detail-section" data-tr-sec="quirks">' +
+      '<div class="detail-sec-title">하드 코딩</div>' +
+      list.map(function (r) {
+        return '<div class="trg-card dat-hard">' +
+          '<div class="dat-hard-head">' + esc(r[2]) + '</div>' +
+          '<p class="trg-p">' + esc(r[3]) + '</p>' +
+        '</div>';
       }).join('') +
     '</div>';
   }
@@ -5520,6 +6350,7 @@
           '</div>';
       }
     }
+    html += datHardcodedHtml(t, i);
     return html;
   }
 
@@ -5539,28 +6370,26 @@
     return datItemName(state.datTables.get(p.t), p.i);
   }
 
-  // PC right panel (same parts as the Triggers panel)
+  // Detail panel (PC docked / mobile full-screen)
   function datPanel() {
     var top = datTop();
     var t = top ? state.datTables.get(top.t) : null;
     if (!t) return '';
     var prev = datPrevName();
+    var name = datItemName(t, top.i);
     return (
-      '<aside class="trg-aside dat-aside" aria-label="' + esc(datItemName(t, top.i)) + '">' +
+      '<aside class="trg-aside dat-aside" aria-label="' + esc(name) + '">' +
         DETAIL_RESIZER_HTML +
-        '<div class="trg-aside-head">' +
-          '<div class="trg-aside-title">' +
-            (prev ? '<button type="button" class="u-modal-back" data-dat-back>‹ ' + esc(prev) + '</button>' : '') +
-            '<h2 class="trg-detail-title">' + esc(datItemName(t, top.i)) + '</h2>' +
-            datHeadTag(top) +
-          '</div>' +
-          '<button type="button" class="icon-btn" data-dat-close aria-label="닫기">' +
-            '<svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">' +
-              '<path d="M4 4l8 8M12 4l-8 8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>' +
-            '</svg>' +
-          '</button>' +
+        secDetailHead({
+          closeAttr: 'data-dat-close',
+          backAttr: 'data-dat-back',
+          backLabel: prev,
+          pos: secItemPos('dat')
+        }) +
+        '<div class="trg-aside-body detail-body">' +
+          secDetailTitleBlock(name, datHeadTag(top)) +
+          datDetailBody(t, top.i) +
         '</div>' +
-        '<div class="trg-aside-body">' + datDetailBody(t, top.i) + '</div>' +
       '</aside>'
     );
   }
@@ -5590,7 +6419,7 @@
     return (
       '<tr class="trg-tr' + (it.i === sel ? ' selected' : '') + '" data-dat-row="' + it.i + '" tabindex="0">' +
         '<td class="trg-no mono">' + it.i + '</td>' +
-        '<td><span class="trg-name">' + datNameHtml(it.name) + '</span></td>' +
+        '<td><span class="trg-name" title="' + esc(it.name) + '">' + datNameHtml(it.name) + '</span></td>' +
         sums.map(function (s) { return '<td class="dat-num mono">' + esc(s) + '</td>'; }).join('') +
       '</tr>'
     );
@@ -5603,13 +6432,12 @@
     state.dat.compact = compact;
     state.dat.shown = 0;
     if (!t) return '';
-    if (!list.length) return '<div class="u-modal-empty">일치 없음</div>';
     var sel = datSelectedRow();
     var first = list.slice(0, DAT_BATCH);
     state.dat.shown = first.length;
     var rows = first.map(function (it) { return datRowHtml(t, it, compact, sel); }).join('');
     var listHtml = compact
-      ? '<div class="trg-list dat-list" data-dat-rows>' + rows + '</div>'
+      ? (list.length ? '<div class="trg-list dat-list" data-dat-rows>' + rows + '</div>' : '<div class="empty-state">일치 없음</div>')
       : '<div class="section-table-wrap trg-table-wrap">' +
           '<table class="sec-table trg-table dat-table">' +
             '<thead><tr><th>번호</th><th>이름</th>' +
@@ -5617,11 +6445,12 @@
             '</tr></thead>' +
             '<tbody data-dat-rows>' + rows + '</tbody>' +
           '</table>' +
-        '</div>';
-    var panel = !compact && state.dat.stack.length ? datPanel() : '';
+        '</div>' +
+        (!list.length ? '<div class="empty-state">일치 없음</div>' : '');
+    var panel = state.dat.stack.length ? datPanel() : '';
     return (
       '<div class="trg-split' + (panel ? ' has-detail' : '') + '">' +
-        '<div class="trg-main">' + listHtml + '<div class="dat-sentinel" aria-hidden="true"></div></div>' +
+        '<div class="trg-main">' + listHtml + (list.length ? '<div class="dat-sentinel" aria-hidden="true"></div>' : '') + '</div>' +
         panel +
       '</div>'
     );
@@ -5656,13 +6485,13 @@
     datObserver.observe(sentinel);
   }
 
-  // Detail changes on PC redraw only the right panel and the row mark, so the long list keeps its place
+  // Detail changes redraw only the panel and the row mark, so the long list keeps its place
   function datRefreshPanel() {
     var refs = state.sectionPanes && state.sectionPanes.dat;
     var split = refs ? refs.body.querySelector('.trg-split') : null;
     if (!split) return;
     var old = split.querySelector('.dat-aside');
-    var html = !state.dat.compact && state.dat.stack.length ? datPanel() : '';
+    var html = state.dat.stack.length ? datPanel() : '';
     if (old) old.remove();
     if (html) split.insertAdjacentHTML('beforeend', html);
     split.classList.toggle('has-detail', Boolean(html));
@@ -5674,93 +6503,21 @@
     }
   }
 
-  // Mobile: the common sheet shows the top of the stack; '‹ <previous>' steps back one item
-  function datOpenSheet(opener) {
-    var top = datTop();
-    var t = top ? state.datTables.get(top.t) : null;
-    if (!t) return;
-    var prev = datPrevName();
-    openModal({
-      title: datItemName(t, top.i),
-      subtitleHtml: datHeadTag(top),
-      back: prev,
-      onBack: function () { datStep(-1); },
-      body: '<div class="trg-detail-body">' + datDetailBody(t, top.i) + '</div>',
-      size: 'md',
-      tall: true,
-      opener: opener,
-      onClose: function () { state.dat.stack = []; }
-    });
-  }
-
-  function datShow(opener) {
-    if (trgIsCompact()) datOpenSheet(opener);
-    else datRefreshPanel();
+  function datShow() {
+    datRefreshPanel();
+    syncLayoutClasses();
   }
 
   // +1 with an entry: step into a linked item; -1: one step back
-  function datStep(dir, entry, opener) {
+  function datStep(dir, entry) {
     if (dir > 0) state.dat.stack.push(entry);
     else if (state.dat.stack.length > 1) state.dat.stack.pop();
-    datShow(opener);
+    datShow();
   }
 
   function datParseGo(s) {
     var m = /^([a-z]+):(\d+)$/.exec(s || '');
     return m && state.datTables.has(m[1]) ? { t: m[1], i: parseInt(m[2], 10) } : null;
-  }
-
-  function datBarExtra() {
-    var t = datCurrent();
-    if (!t) return '';
-    var segs = '';
-    state.datTables.forEach(function (x) {
-      var on = x.id === t.id;
-      segs +=
-        '<button type="button" class="segmented-btn' + (on ? ' active' : '') + '" data-dat-table="' + esc(x.id) + '" aria-pressed="' + on + '">' +
-          esc(x.id) + ' <span class="mono">' + x.rows + '</span>' +
-        '</button>';
-    });
-    return (
-      '<button type="button" class="dat-pick" data-dat-pick aria-haspopup="dialog" aria-controls="dat-sheet">' +
-        '<span class="dat-pick-name">' + esc(t.id) + '</span> <span class="mono">' + t.rows.toLocaleString() + '</span>' +
-        '<span class="scope-caret" aria-hidden="true">▾</span>' +
-      '</button>' +
-      '<div class="segmented trg-seg dat-seg" role="group" aria-label="표">' + segs + '</div>'
-    );
-  }
-
-  function datSetTable(id) {
-    if (!state.datTables.has(id) || id === state.dat.table) return;
-    state.dat.table = id;
-    var sec = getSection('dat');
-    if (sec && state.section === 'dat') renderSection(sec);
-    if (!state.scrollLocked) window.scrollTo(0, 0);
-  }
-
-  function renderDatSheet() {
-    if (!els.datSheetBody) return;
-    var html = '';
-    state.datTables.forEach(function (x) {
-      var on = x.id === state.dat.table;
-      html +=
-        '<button type="button" class="section-sheet-item dat-sheet-item' + (on ? ' active' : '') + '" data-dat-table="' + esc(x.id) + '"' +
-        (on ? ' aria-current="true"' : '') + '>' +
-          '<span class="section-sheet-name">' + esc(x.id) + '</span>' +
-          '<span class="dat-sheet-n mono">' + x.rows.toLocaleString() + '</span>' +
-        '</button>';
-    });
-    els.datSheetBody.innerHTML = html;
-  }
-
-  function openDatSheet(opener) {
-    if (!els.datSheet) return;
-    renderDatSheet();
-    els.datSheet.hidden = false;
-    pushOverlayEntry('datsheet', opener || null, null);
-    syncLayoutClasses();
-    var cur = els.datSheetBody.querySelector('.dat-sheet-item.active');
-    if (cur) cur.focus();
   }
 
   function closeDatSheet() {
@@ -5769,19 +6526,13 @@
 
   // Clicks inside the DAT pane; true when handled
   function datHandleClick(e) {
-    var pick = e.target.closest('[data-dat-pick]');
-    if (pick) {
-      openDatSheet(pick);
-      return true;
-    }
     var tbl = e.target.closest('[data-dat-table]');
     if (tbl) {
-      datSetTable(tbl.getAttribute('data-dat-table'));
+      secHandleSidePick('dat', tbl.getAttribute('data-dat-table'));
       return true;
     }
     if (e.target.closest('[data-dat-close]')) {
-      state.dat.stack = [];
-      datRefreshPanel();
+      closeSecDetail('dat', true);
       return true;
     }
     if (e.target.closest('[data-dat-back]')) {
@@ -5791,13 +6542,12 @@
     var go = e.target.closest('[data-dat-go]');
     if (go) {
       var entry = datParseGo(go.getAttribute('data-dat-go'));
-      if (entry) datStep(1, entry, go);
+      if (entry) datStep(1, entry);
       return true;
     }
     var row = e.target.closest('[data-dat-row]');
     if (row) {
-      state.dat.stack = [{ t: state.dat.table, i: parseInt(row.getAttribute('data-dat-row'), 10) }];
-      datShow(row);
+      secOpenItem('dat', [{ t: state.dat.table, i: parseInt(row.getAttribute('data-dat-row'), 10) }], true, row);
       return true;
     }
     var iscGo = e.target.closest('[data-isc-go]');
@@ -5836,6 +6586,10 @@
     return state.chkSections;
   }
 
+  function chkNarrow(list) {
+    return state.chk.group ? list.filter(function (s) { return s.group === state.chk.group; }) : list;
+  }
+
   // Every token must be in the section name, its meaning or one of its field names
   function chkMatch(pq) {
     var tokens = String(pq.raw || '').toLowerCase().split(/\s+/).filter(Boolean);
@@ -5868,7 +6622,7 @@
   }
 
   function chkHeadSub(s) {
-    return '<div class="trg-ko">' + esc(s.desc) + '</div>' +
+    return '<div class="detail-subtitle trg-ko">' + esc(s.desc) + '</div>' +
       '<div class="trg-tag chk-tag"><span class="mono">' + esc(s.size) + '</span>' + (s.skip ? ' ' + chkMark(s) : '') + '</div>';
   }
 
@@ -5900,23 +6654,19 @@
     return html;
   }
 
-  // PC right panel (same parts as the Triggers / DAT / TBL panels)
+  // Detail panel (PC docked / mobile full-screen)
   function chkPanel(s) {
     return (
       '<aside class="trg-aside chk-aside" aria-label="' + esc(s.id) + '">' +
         DETAIL_RESIZER_HTML +
-        '<div class="trg-aside-head">' +
-          '<div class="trg-aside-title">' +
-            '<h2 class="trg-detail-title">' + esc(s.id) + '</h2>' +
-            chkHeadSub(s) +
-          '</div>' +
-          '<button type="button" class="icon-btn" data-chk-close aria-label="닫기">' +
-            '<svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">' +
-              '<path d="M4 4l8 8M12 4l-8 8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>' +
-            '</svg>' +
-          '</button>' +
+        secDetailHead({
+          closeAttr: 'data-chk-close',
+          pos: secItemPos('chk')
+        }) +
+        '<div class="trg-aside-body detail-body">' +
+          secDetailTitleBlock(s.id, chkHeadSub(s)) +
+          chkDetailBody(s) +
         '</div>' +
-        '<div class="trg-aside-body">' + chkDetailBody(s) + '</div>' +
       '</aside>'
     );
   }
@@ -5938,28 +6688,29 @@
   function chkRender(list) {
     var compact = trgIsCompact();
     state.chk.compact = compact;
-    if (!list.length) return '<div class="u-modal-empty">일치 없음</div>';
     var groups = chkGroups(list);
     var listHtml;
     if (compact) {
-      listHtml = groups.map(function (g) {
-        return (
-          '<div class="chk-group-title">' + esc(g.title) + '</div>' +
-          '<div class="trg-list chk-list">' +
-            g.items.map(function (s) {
-              return (
-                '<button type="button" class="trg-item chk-item" data-chk-sec="' + esc(s.id) + '">' +
-                  '<span class="trg-mid">' +
-                    '<span class="chk-head"><span class="trg-name">' + esc(s.id) + '</span>' + chkMark(s) + '</span>' +
-                    '<span class="trg-ko">' + esc(s.desc) + '</span>' +
-                    '<span class="trg-args mono">' + esc(s.size) + '</span>' +
-                  '</span>' +
-                '</button>'
-              );
-            }).join('') +
-          '</div>'
-        );
-      }).join('');
+      listHtml = list.length
+        ? groups.map(function (g) {
+            return (
+              '<div class="chk-group-title">' + esc(g.title) + '</div>' +
+              '<div class="trg-list chk-list">' +
+                g.items.map(function (s) {
+                  return (
+                    '<button type="button" class="trg-item chk-item" data-chk-sec="' + esc(s.id) + '">' +
+                      '<span class="trg-mid">' +
+                        '<span class="chk-head"><span class="trg-name">' + esc(s.id) + '</span>' + chkMark(s) + '</span>' +
+                        '<span class="trg-ko">' + esc(s.desc) + '</span>' +
+                        '<span class="trg-args mono">' + esc(s.size) + '</span>' +
+                      '</span>' +
+                    '</button>'
+                  );
+                }).join('') +
+              '</div>'
+            );
+          }).join('')
+        : '<div class="empty-state">일치 없음</div>';
     } else {
       listHtml =
         '<div class="section-table-wrap trg-table-wrap">' +
@@ -5971,7 +6722,7 @@
                   g.items.map(function (s) {
                     return (
                       '<tr class="trg-tr' + (s.id === state.chk.sel ? ' selected' : '') + '" data-chk-sec="' + esc(s.id) + '" tabindex="0">' +
-                        '<td class="chk-id"><span class="chk-head"><span class="trg-name">' + esc(s.id) + '</span>' + chkMark(s) + '</span></td>' +
+                        '<td class="chk-id"><span class="chk-head"><span class="trg-name" title="' + esc(s.id) + '">' + esc(s.id) + '</span>' + chkMark(s) + '</span></td>' +
                         '<td class="trg-ko">' + esc(s.desc) + '</td>' +
                         '<td class="chk-size mono">' + esc(s.size) + '</td>' +
                       '</tr>'
@@ -5980,9 +6731,10 @@
               }).join('') +
             '</tbody>' +
           '</table>' +
-        '</div>';
+        '</div>' +
+        (!list.length ? '<div class="empty-state">일치 없음</div>' : '');
     }
-    var sel = compact ? null : chkSection(state.chk.sel);
+    var sel = chkSection(state.chk.sel);
     return (
       '<div class="trg-split' + (sel ? ' has-detail' : '') + '">' +
         '<div class="trg-main">' + listHtml + '</div>' +
@@ -5991,13 +6743,13 @@
     );
   }
 
-  // PC: redraw only the right panel and the row mark
+  // Redraw only the detail panel and the row mark
   function chkRefreshPanel() {
     var refs = state.sectionPanes && state.sectionPanes.chk;
     var split = refs ? refs.body.querySelector('.trg-split') : null;
     if (!split) return;
     var old = split.querySelector('.chk-aside');
-    var sel = state.chk.compact ? null : chkSection(state.chk.sel);
+    var sel = chkSection(state.chk.sel);
     if (old) old.remove();
     if (sel) split.insertAdjacentHTML('beforeend', chkPanel(sel));
     split.classList.toggle('has-detail', Boolean(sel));
@@ -6006,20 +6758,6 @@
     for (var k = 0; k < trs.length; k++) {
       trs[k].classList.toggle('selected', trs[k].getAttribute('data-chk-sec') === state.chk.sel);
     }
-  }
-
-  function chkOpenSheet(opener) {
-    var s = chkSection(state.chk.sel);
-    if (!s) return;
-    openModal({
-      title: s.id,
-      subtitleHtml: chkHeadSub(s),
-      body: '<div class="trg-detail-body">' + chkDetailBody(s) + '</div>',
-      size: 'md',
-      tall: true,
-      opener: opener,
-      onClose: function () { state.chk.sel = ''; }
-    });
   }
 
   // A field value that points somewhere: DAT (that table chosen) or the Triggers 구조 view; back returns here
@@ -6034,9 +6772,13 @@
 
   // Clicks inside the CHK pane; true when handled
   function chkHandleClick(e) {
+    var grp = e.target.closest('[data-chk-group]');
+    if (grp) {
+      secHandleSidePick('chk', grp.getAttribute('data-chk-group'));
+      return true;
+    }
     if (e.target.closest('[data-chk-close]')) {
-      state.chk.sel = '';
-      chkRefreshPanel();
+      closeSecDetail('chk', true);
       return true;
     }
     var link = e.target.closest('[data-chk-dat], [data-chk-trg]');
@@ -6051,9 +6793,7 @@
     }
     var row = e.target.closest('[data-chk-sec]');
     if (row) {
-      state.chk.sel = row.getAttribute('data-chk-sec');
-      if (trgIsCompact()) chkOpenSheet(row);
-      else chkRefreshPanel();
+      secOpenItem('chk', row.getAttribute('data-chk-sec'), true, row);
       return true;
     }
     return false;
@@ -6124,8 +6864,11 @@
     });
   }
 
-  function tblHeadSub(it) {
-    return '<div class="trg-tag mono">stat_txt ' + it.n + ' · ' + esc(it.key) + '</div>';
+  function tblRawTitle(s) {
+    return String(s || '').replace(/[\u0000-\u001f]/g, function (ch) {
+      var h = ch.charCodeAt(0).toString(16).toUpperCase();
+      return '[' + (h.length < 2 ? '0' + h : h) + ']';
+    });
   }
 
   function tblDetailBody(it) {
@@ -6155,43 +6898,24 @@
       '</div>';
   }
 
-  // PC right panel (same parts as the Triggers / DAT panels)
-  function tblPanel(it) {
-    return (
-      '<aside class="trg-aside tbl-aside" aria-label="' + esc(it.enD || it.key) + '">' +
-        DETAIL_RESIZER_HTML +
-        '<div class="trg-aside-head">' +
-          '<div class="trg-aside-title">' +
-            '<h2 class="trg-detail-title">' + esc(it.enD) + '</h2>' +
-            tblHeadSub(it) +
-          '</div>' +
-          '<button type="button" class="icon-btn" data-tbl-close aria-label="닫기">' +
-            '<svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">' +
-              '<path d="M4 4l8 8M12 4l-8 8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>' +
-            '</svg>' +
-          '</button>' +
-        '</div>' +
-        '<div class="trg-aside-body">' + tblDetailBody(it) + '</div>' +
-      '</aside>'
-    );
-  }
-
   function tblRowHtml(it, compact) {
+    var sel = it.n === state.tbl.sel;
+    var tip = tblRawTitle(it.en);
     if (compact) {
       return (
-        '<button type="button" class="trg-item tbl-item" data-tbl-row="' + it.n + '">' +
+        '<button type="button" class="trg-item tbl-item' + (sel ? ' selected' : '') + '" data-tbl-row="' + it.n + '" title="' + esc(tip) + '">' +
           '<span class="trg-no mono">' + it.n + '</span>' +
           '<span class="trg-mid">' +
-            '<span class="trg-name">' + esc(it.enD) + '</span>' +
+            '<span class="trg-name tbl-raw-inline">' + tblRawHtml(it.en) + '</span>' +
           '</span>' +
         '</button>'
       );
     }
     return (
-      '<tr class="trg-tr' + (it.n === state.tbl.sel ? ' selected' : '') + '" data-tbl-row="' + it.n + '" tabindex="0">' +
+      '<tr class="trg-tr' + (sel ? ' selected' : '') + '" data-tbl-row="' + it.n + '" tabindex="0">' +
         '<td class="trg-no mono">' + it.n + '</td>' +
-        '<td><span class="trg-name">' + esc(it.enD) + '</span></td>' +
-        '<td class="tbl-key mono">' + esc(it.key) + '</td>' +
+        '<td class="tbl-str-cell" title="' + esc(tip) + '"><span class="trg-name tbl-raw-inline">' + tblRawHtml(it.en) + '</span></td>' +
+        '<td class="tbl-key mono" title="' + esc(it.key) + '">' + esc(it.key) + '</td>' +
       '</tr>'
     );
   }
@@ -6201,25 +6925,19 @@
     state.tbl.list = list;
     state.tbl.compact = compact;
     state.tbl.shown = 0;
-    if (!list.length) return '<div class="u-modal-empty">일치 없음</div>';
     var first = list.slice(0, DAT_BATCH);
     state.tbl.shown = first.length;
     var rows = first.map(function (it) { return tblRowHtml(it, compact); }).join('');
     var listHtml = compact
-      ? '<div class="trg-list tbl-list" data-tbl-rows>' + rows + '</div>'
+      ? (list.length ? '<div class="trg-list tbl-list" data-tbl-rows>' + rows + '</div>' : '<div class="empty-state">일치 없음</div>')
       : '<div class="section-table-wrap trg-table-wrap">' +
           '<table class="sec-table trg-table tbl-table">' +
             '<thead><tr><th>번호</th><th>문자열</th><th>키</th></tr></thead>' +
             '<tbody data-tbl-rows>' + rows + '</tbody>' +
           '</table>' +
-        '</div>';
-    var sel = compact ? null : tblItem(state.tbl.sel);
-    return (
-      '<div class="trg-split' + (sel ? ' has-detail' : '') + '">' +
-        '<div class="trg-main">' + listHtml + '<div class="tbl-sentinel" aria-hidden="true"></div></div>' +
-        (sel ? tblPanel(sel) : '') +
-      '</div>'
-    );
+        '</div>' +
+        (!list.length ? '<div class="empty-state">일치 없음</div>' : '');
+    return '<div class="trg-main">' + listHtml + (list.length ? '<div class="tbl-sentinel" aria-hidden="true"></div>' : '') + '</div>';
   }
 
   var tblObserver = null;
@@ -6233,7 +6951,37 @@
     state.tbl.shown += next.length;
   }
 
+  function tblSyncExpand() {
+    var refs = state.sectionPanes && state.sectionPanes.tbl;
+    if (!refs || !refs.body) return;
+    var oldExp = refs.body.querySelectorAll('.tbl-expand-row');
+    for (var i = 0; i < oldExp.length; i++) oldExp[i].remove();
+    var allRows = refs.body.querySelectorAll('[data-tbl-row]');
+    for (var k = 0; k < allRows.length; k++) {
+      var isSel = parseInt(allRows[k].getAttribute('data-tbl-row'), 10) === state.tbl.sel;
+      allRows[k].classList.toggle('selected', isSel);
+      allRows[k].removeAttribute('aria-expanded');
+    }
+    var it = tblItem(state.tbl.sel);
+    if (!it) return;
+    var rowEl = refs.body.querySelector(secRowSelector('tbl', String(it.n), state.tbl.compact));
+    if (!rowEl) return;
+    var uses = state.tblUses.get(it.n) || [];
+    var rawEl = rowEl.querySelector('.tbl-raw-inline');
+    var overflows = Boolean(rawEl && rawEl.scrollWidth > rawEl.clientWidth + 1);
+    if (!uses.length && !overflows) return;
+    rowEl.setAttribute('aria-expanded', 'true');
+    var expHtml = state.tbl.compact
+      ? '<div class="tbl-expand-row" data-tbl-expand="' + it.n + '"><div class="tbl-expand-body detail-body">' + tblDetailBody(it) + '</div></div>'
+      : '<tr class="tbl-expand-row" data-tbl-expand="' + it.n + '"><td colspan="3"><div class="tbl-expand-body detail-body">' + tblDetailBody(it) + '</div></td></tr>';
+    rowEl.insertAdjacentHTML('afterend', expHtml);
+  }
+
   function tblAfterRender(refs) {
+    if (state.tbl.sel > 0) {
+      secEnsureRowVisible('tbl', String(state.tbl.sel));
+      tblSyncExpand();
+    }
     var sentinel = refs.body.querySelector('.tbl-sentinel');
     if (!sentinel) return;
     if (!('IntersectionObserver' in window)) {
@@ -6249,40 +6997,10 @@
     tblObserver.observe(sentinel);
   }
 
-  // PC: redraw only the right panel and the row mark, so the long list keeps its place
+  // Redraw only the inline expanded row and row selection mark
   function tblRefreshPanel() {
-    var refs = state.sectionPanes && state.sectionPanes.tbl;
-    var split = refs ? refs.body.querySelector('.trg-split') : null;
-    if (!split) return;
-    var old = split.querySelector('.tbl-aside');
-    var sel = state.tbl.compact ? null : tblItem(state.tbl.sel);
-    if (old) old.remove();
-    if (sel) split.insertAdjacentHTML('beforeend', tblPanel(sel));
-    split.classList.toggle('has-detail', Boolean(sel));
-    syncSectionDetailOverlay();
-    var trs = split.querySelectorAll('tr[data-tbl-row]');
-    for (var k = 0; k < trs.length; k++) {
-      trs[k].classList.toggle('selected', parseInt(trs[k].getAttribute('data-tbl-row'), 10) === state.tbl.sel);
-    }
-  }
-
-  function tblOpenSheet(opener) {
-    var it = tblItem(state.tbl.sel);
-    if (!it) return;
-    openModal({
-      title: it.enD,
-      subtitleHtml: tblHeadSub(it),
-      body: '<div class="trg-detail-body">' + tblDetailBody(it) + '</div>',
-      size: 'md',
-      tall: true,
-      opener: opener,
-      onClose: function () { state.tbl.sel = 0; }
-    });
-  }
-
-  function tblShowDetail(opener) {
-    if (trgIsCompact()) tblOpenSheet(opener);
-    else tblRefreshPanel();
+    if (state.tbl.sel > 0) secEnsureRowVisible('tbl', String(state.tbl.sel));
+    tblSyncExpand();
   }
 
   function tblParseDat(s) {
@@ -6292,11 +7010,6 @@
 
   // Clicks inside the TBL pane; true when handled
   function tblHandleClick(e) {
-    if (e.target.closest('[data-tbl-close]')) {
-      state.tbl.sel = 0;
-      tblRefreshPanel();
-      return true;
-    }
     var use = e.target.closest('[data-tbl-dat]');
     if (use) {
       var entry = tblParseDat(use.getAttribute('data-tbl-dat'));
@@ -6305,8 +7018,9 @@
     }
     var row = e.target.closest('[data-tbl-row]');
     if (row) {
-      state.tbl.sel = parseInt(row.getAttribute('data-tbl-row'), 10);
-      tblShowDetail(row);
+      var n = parseInt(row.getAttribute('data-tbl-row'), 10);
+      if (n === state.tbl.sel) closeSecDetail('tbl', true);
+      else secOpenItem('tbl', n, true, row);
       return true;
     }
     return false;
@@ -6322,15 +7036,13 @@
       return { sec: 'dat', table: state.dat.table, dat: state.dat.stack.map(function (s) { return { t: s.t, i: s.i }; }) };
     }
     if (state.section === 'tbl') return { sec: 'tbl', tbl: state.tbl.sel };
-    if (state.section === 'chk') return { sec: 'chk', chk: state.chk.sel };
+    if (state.section === 'chk') return { sec: 'chk', group: state.chk.group, chk: state.chk.sel };
     if (state.section === 'ai') {
       return { sec: 'ai', mode: state.ai.mode, ai: state.ai.stack.map(function (e) { return Object.assign({}, e); }) };
     }
-    // Triggers (an AI script value row): the open detail / value list, PC panel or phone sheet
+    // Triggers (an AI script value row): the open detail / value list
     if (state.section === 'triggers') {
-      return trgIsCompact()
-        ? { sec: 'triggers', mode: state.trg.mode, sel: state.trg.sheetOp, view: state.trg.sheetArg }
-        : { sec: 'triggers', mode: state.trg.mode, sel: state.trg.sel, view: state.trg.view };
+      return { sec: 'triggers', mode: state.trg.mode, sel: state.trg.sel, view: state.trg.view };
     }
     if (state.section === 'iscript') {
       return { sec: 'iscript', mode: state.isc.mode, isc: state.isc.stack.map(function (e) { return Object.assign({}, e); }) };
@@ -6339,7 +7051,11 @@
   }
 
   function xsecShow(x, opener, push, landed) {
-    while (state.overlayStack.length) closeOverlayDirect(state.overlayStack[state.overlayStack.length - 1].type, false);
+    while (state.overlayStack.length) {
+      var ov = state.overlayStack[state.overlayStack.length - 1];
+      if (ov.type === 'detail' || ov.type === 'sec-detail') state.overlayStack.pop();
+      else closeOverlayDirect(ov.type, false);
+    }
     if (x.sec === 'dict') {  // v3.24: back to the dictionary a link left, with the detail it showed
       setSection('dict', { updateHash: false });
       if (x.row && state.rowById.has(x.row)) {
@@ -6350,6 +7066,8 @@
       return;
     }
     var has = false;
+    var mobileTrgVal = -1;
+    var trgOp = null;
     if (x.sec === 'dat') {
       state.dat.stack = (x.dat || []).filter(function (s) { return state.datTables.has(s.t); }).map(function (s) { return { t: s.t, i: s.i }; });
       if (x.table && state.datTables.has(x.table)) state.dat.table = x.table;
@@ -6358,8 +7076,17 @@
     } else if (x.sec === 'tbl') {
       state.tbl.sel = tblItem(x.tbl) ? x.tbl : 0;
       has = state.tbl.sel > 0;
+      if (has && state.sectionQuery.tbl) {
+        var tblCur = tblMatch(parseSearchQuery(state.sectionQuery.tbl.trim()));
+        if (!tblCur.some(function (it) { return it.n === state.tbl.sel; })) state.sectionQuery.tbl = '';
+      }
     } else if (x.sec === 'chk') {
       state.chk.sel = chkSection(x.chk) ? x.chk : '';
+      if (x.group !== undefined) state.chk.group = x.group;
+      else if (state.chk.sel) {
+        var cs = chkSection(state.chk.sel);
+        if (cs && state.chk.group && cs.group !== state.chk.group) state.chk.group = '';
+      }
       has = Boolean(state.chk.sel);
     } else if (x.sec === 'iscript') {
       if (x.mode) state.isc.mode = x.mode;
@@ -6375,35 +7102,27 @@
       has = state.ai.stack.length > 0;
     } else if (x.sec === 'triggers') {
       if (x.mode) state.trg.mode = (!state.isFull && x.mode === 'topics') ? 'layout' : x.mode;
-      var trgOp = x.sel ? state.trgOps.get(x.sel) : null;
-      state.trg.sel = trgOp && !trgIsCompact() ? x.sel : '';
-      state.trg.view = trgOp && typeof x.view === 'number' ? x.view : -1;
+      trgOp = x.sel ? state.trgOps.get(x.sel) : null;
+      state.trg.sel = trgOp ? x.sel : '';
+      state.trg.view = trgOp && !trgIsCompact() && typeof x.view === 'number' ? x.view : -1;
       state.trg.vq = '';
-      state.trg.sheetOp = trgOp ? x.sel : '';
-      state.trg.sheetArg = state.trg.view;
+      if (trgOp && trgIsCompact() && typeof x.view === 'number' && x.view >= 0) mobileTrgVal = x.view;
       has = Boolean(trgOp);
     }
     setSection(x.sec, { updateHash: false });
-    if (has && trgIsCompact()) {
-      // The sheet uses this history entry (pushed below, or the one popstate landed on)
+    if (has) {
       var own = push || !landed || !landed.depth || Boolean(landed.arrived);
-      state.overlayStack.push({ type: 'common', opener: opener || null, pushed: true, xsec: own });
-      if (x.sec === 'dat') datOpenSheet(opener);
-      else if (x.sec === 'tbl') tblOpenSheet(opener);
-      else if (x.sec === 'chk') chkOpenSheet(opener);
-      else if (x.sec === 'ai') aiOpenSheet(opener);
-      else if (x.sec === 'triggers') {
-        var sheetOp = state.trgOps.get(state.trg.sheetOp);
-        if (state.trg.sheetArg >= 0) trgOpenValues(sheetOp, state.trg.sheetArg, opener);
-        else trgOpenSheet(sheetOp, opener);
-        state.trg.view = -1;
-      }
-      else iscOpenSheet(opener);
+      state.overlayStack.push({ type: 'sec-detail', sec: x.sec, opener: opener || null, pushed: true, xsec: own });
+      secEnsureRowVisible(x.sec, secSelectedKey(x.sec));
     }
     if (push) {
+      var destHash = secItemHash(x.sec);
       try {
-        history.pushState({ depth: state.overlayStack.length, xsec: x, arrived: true }, '', '#' + x.sec);
+        history.pushState({ depth: state.overlayStack.length, xsec: x, arrived: true }, '', '#' + destHash);
       } catch (e) {}
+    }
+    if (mobileTrgVal >= 0 && trgOp) {
+      trgOpenValues(trgOp, mobileTrgVal, null);
     }
     syncLayoutClasses();
   }
@@ -6633,41 +7352,22 @@
     if (!top) return '';
     var st = state.ai.stack;
     var prev = st.length > 1 ? aiScreenName(st[st.length - 2]) : '';
+    var name = aiScreenName(top);
     return (
-      '<aside class="trg-aside ai-aside" aria-label="' + esc(aiScreenName(top)) + '">' +
+      '<aside class="trg-aside ai-aside" aria-label="' + esc(name) + '">' +
         DETAIL_RESIZER_HTML +
-        '<div class="trg-aside-head">' +
-          '<div class="trg-aside-title">' +
-            (prev ? '<button type="button" class="u-modal-back" data-ai-back>‹ ' + esc(prev) + '</button>' : '') +
-            '<h2 class="trg-detail-title">' + esc(aiScreenName(top)) + '</h2>' +
-            aiHeadSub(top) +
-          '</div>' +
-          '<button type="button" class="icon-btn" data-ai-close aria-label="닫기">' +
-            '<svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">' +
-              '<path d="M4 4l8 8M12 4l-8 8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>' +
-            '</svg>' +
-          '</button>' +
+        secDetailHead({
+          closeAttr: 'data-ai-close',
+          backAttr: 'data-ai-back',
+          backLabel: prev,
+          pos: secItemPos('ai')
+        }) +
+        '<div class="trg-aside-body detail-body">' +
+          secDetailTitleBlock(name, aiHeadSub(top)) +
+          aiBody(top) +
         '</div>' +
-        '<div class="trg-aside-body">' + aiBody(top) + '</div>' +
       '</aside>'
     );
-  }
-
-  function aiOpenSheet(opener) {
-    var top = aiTop();
-    if (!top) return;
-    var st = state.ai.stack;
-    openModal({
-      title: aiScreenName(top),
-      subtitleHtml: aiHeadSub(top),
-      back: st.length > 1 ? aiScreenName(st[st.length - 2]) : '',
-      onBack: function () { aiStep(-1); },
-      body: '<div class="trg-detail-body">' + aiBody(top) + '</div>',
-      size: 'md',
-      tall: true,
-      opener: opener,
-      onClose: function () { state.ai.stack = []; }
-    });
   }
 
   function aiRefreshPanel() {
@@ -6675,7 +7375,7 @@
     var split = refs ? refs.body.querySelector('.trg-split') : null;
     if (!split) return;
     var old = split.querySelector('.ai-aside');
-    var html = !state.ai.compact && state.ai.stack.length ? aiPanel() : '';
+    var html = state.ai.stack.length ? aiPanel() : '';
     if (old) old.remove();
     if (html) split.insertAdjacentHTML('beforeend', html);
     split.classList.toggle('has-detail', Boolean(html));
@@ -6691,28 +7391,16 @@
     if (body) body.scrollTop = 0;
   }
 
-  function aiShow(opener) {
-    if (trgIsCompact()) aiOpenSheet(opener);
-    else aiRefreshPanel();
+  function aiShow() {
+    aiRefreshPanel();
+    syncLayoutClasses();
   }
 
-  function aiStep(dir, entry, opener) {
+  function aiStep(dir, entry) {
     state.ai.more = false;
     if (dir > 0) state.ai.stack.push(entry);
     else if (state.ai.stack.length > 1) state.ai.stack.pop();
-    aiShow(opener);
-  }
-
-  function aiBarExtra() {
-    var modes = [
-      ['scripts', '스크립트 <span class="mono">' + state.aiScripts.length + '</span>'],
-      ['ops', '명령 <span class="mono">' + state.aiOps.length + '</span>'],
-      ['rules', '규칙']
-    ];
-    return '<div class="segmented trg-seg" role="group" aria-label="보기">' + modes.map(function (m) {
-      var on = state.ai.mode === m[0];
-      return '<button type="button" class="segmented-btn' + (on ? ' active' : '') + '" data-ai-mode="' + m[0] + '" aria-pressed="' + on + '">' + m[1] + '</button>';
-    }).join('') + '</div>';
+    aiShow();
   }
 
   function aiRulesHtml() {
@@ -6733,23 +7421,24 @@
     var compact = trgIsCompact();
     state.ai.compact = compact;
     if (state.ai.mode === 'rules') return aiRulesHtml();
-    if (!list.length) return '<div class="u-modal-empty">일치 없음</div>';
     var first = state.ai.stack[0];
     var listHtml;
     if (state.ai.mode === 'ops') {
       listHtml = compact
-        ? '<div class="trg-list isc-list">' + list.map(function (o) {
-            return (
-              '<button type="button" class="trg-item isc-item" data-ai-opl="' + o.num + '">' +
-                '<span class="trg-no mono">' + o.num + '</span>' +
-                '<span class="trg-mid">' +
-                  '<span class="trg-name">' + esc(o.name) + '</span>' +
-                  (o.does[0] ? '<span class="trg-ko">' + esc(o.does[0]) + '</span>' : '') +
-                  '<span class="trg-args mono">' + trSplit(aiArgForm(o)) + '</span>' +
-                '</span>' +
-              '</button>'
-            );
-          }).join('') + '</div>'
+        ? (list.length
+            ? '<div class="trg-list isc-list">' + list.map(function (o) {
+                return (
+                  '<button type="button" class="trg-item isc-item" data-ai-opl="' + o.num + '">' +
+                    '<span class="trg-no mono">' + o.num + '</span>' +
+                    '<span class="trg-mid">' +
+                      '<span class="trg-name">' + esc(o.name) + '</span>' +
+                      (o.does[0] ? '<span class="trg-ko">' + esc(o.does[0]) + '</span>' : '') +
+                      '<span class="trg-args mono">' + trSplit(aiArgForm(o)) + '</span>' +
+                    '</span>' +
+                  '</button>'
+                );
+              }).join('') + '</div>'
+            : '<div class="empty-state">일치 없음</div>')
         : '<div class="section-table-wrap trg-table-wrap"><table class="sec-table trg-table isc-table ai-table">' +
             '<thead><tr><th>번호</th><th>이름</th><th>인자</th><th>동작</th></tr></thead><tbody>' +
             list.map(function (o) {
@@ -6757,26 +7446,29 @@
               return (
                 '<tr class="trg-tr' + (sel ? ' selected' : '') + '" data-ai-opl="' + o.num + '" tabindex="0">' +
                   '<td class="trg-no mono">' + o.num + '</td>' +
-                  '<td><span class="trg-name">' + esc(o.name) + '</span></td>' +
+                  '<td><span class="trg-name" title="' + esc(o.name) + '">' + esc(o.name) + '</span></td>' +
                   '<td class="isc-argc mono">' + trSplit(aiArgForm(o)) + '</td>' +
                   '<td class="trg-ko">' + esc(o.does[0] || '') + '</td>' +
                 '</tr>'
               );
             }).join('') +
-          '</tbody></table></div>';
+          '</tbody></table></div>' +
+          (!list.length ? '<div class="empty-state">일치 없음</div>' : '');
     } else {
       listHtml = compact
-        ? '<div class="trg-list isc-list">' + list.map(function (s) {
-            return (
-              '<button type="button" class="trg-item isc-item" data-ai-script="' + s.idx + '">' +
-                '<span class="trg-no mono">' + esc(s.code) + '</span>' +
-                '<span class="trg-mid">' +
-                  '<span class="trg-name">' + esc(s.name) + '</span>' +
-                  '<span class="trg-args mono">명령 ' + s.n + (s.loc ? ' · 로케이션' : '') + '</span>' +
-                '</span>' +
-              '</button>'
-            );
-          }).join('') + '</div>'
+        ? (list.length
+            ? '<div class="trg-list isc-list">' + list.map(function (s) {
+                return (
+                  '<button type="button" class="trg-item isc-item" data-ai-script="' + s.idx + '">' +
+                    '<span class="trg-no mono">' + esc(s.code) + '</span>' +
+                    '<span class="trg-mid">' +
+                      '<span class="trg-name">' + esc(s.name) + '</span>' +
+                      '<span class="trg-args mono">명령 ' + s.n + (s.loc ? ' · 로케이션' : '') + '</span>' +
+                    '</span>' +
+                  '</button>'
+                );
+              }).join('') + '</div>'
+            : '<div class="empty-state">일치 없음</div>')
         : '<div class="section-table-wrap trg-table-wrap"><table class="sec-table trg-table dat-table isc-table ai-table">' +
             '<thead><tr><th>코드</th><th>이름</th><th class="dat-num">명령</th><th>로케이션</th></tr></thead><tbody>' +
             list.map(function (s) {
@@ -6784,15 +7476,16 @@
               return (
                 '<tr class="trg-tr' + (sel ? ' selected' : '') + '" data-ai-script="' + s.idx + '" tabindex="0">' +
                   '<td class="trg-no mono">' + esc(s.code) + '</td>' +
-                  '<td><span class="trg-name">' + esc(s.name) + '</span></td>' +
+                  '<td><span class="trg-name" title="' + esc(s.name) + '">' + esc(s.name) + '</span></td>' +
                   '<td class="dat-num mono">' + s.n + '</td>' +
                   '<td class="trg-ko">' + (s.loc ? '로케이션' : '') + '</td>' +
                 '</tr>'
               );
             }).join('') +
-          '</tbody></table></div>';
+          '</tbody></table></div>' +
+          (!list.length ? '<div class="empty-state">일치 없음</div>' : '');
     }
-    var panel = !compact && state.ai.stack.length ? aiPanel() : '';
+    var panel = state.ai.stack.length ? aiPanel() : '';
     return '<div class="trg-split' + (panel ? ' has-detail' : '') + '"><div class="trg-main">' + listHtml + '</div>' + panel + '</div>';
   }
 
@@ -6829,19 +7522,11 @@
   function aiHandleClick(e) {
     var modeBtn = e.target.closest('[data-ai-mode]');
     if (modeBtn) {
-      var mode = modeBtn.getAttribute('data-ai-mode');
-      if (mode !== state.ai.mode) {
-        state.ai.mode = mode;
-        state.ai.stack = [];
-        var sec = getSection('ai');
-        if (sec) renderSection(sec);
-        if (!state.scrollLocked) window.scrollTo(0, 0);
-      }
+      secHandleSidePick('ai', modeBtn.getAttribute('data-ai-mode'));
       return true;
     }
     if (e.target.closest('[data-ai-close]')) {
-      state.ai.stack = [];
-      aiRefreshPanel();
+      closeSecDetail('ai', true);
       return true;
     }
     if (e.target.closest('[data-ai-back]')) {
@@ -6856,11 +7541,9 @@
     if (e.target.closest('.ai-aside') && aiDetailClick(e)) return true;
     var row = e.target.closest('[data-ai-script], [data-ai-opl]');
     if (row) {
-      state.ai.more = false;
-      state.ai.stack = row.hasAttribute('data-ai-script')
-        ? [{ k: 'script', i: parseInt(row.getAttribute('data-ai-script'), 10) }]
-        : [{ k: 'op', op: parseInt(row.getAttribute('data-ai-opl'), 10) }];
-      aiShow(row);
+      secOpenItem('ai', [row.hasAttribute('data-ai-script')
+        ? { k: 'script', i: parseInt(row.getAttribute('data-ai-script'), 10) }
+        : { k: 'op', op: parseInt(row.getAttribute('data-ai-opl'), 10) }], true, row);
       return true;
     }
     return false;
@@ -7165,8 +7848,6 @@
           (frames ? '<div class="isc-head"><span class="isc-tick">틱</span><span class="isc-frame">프레임</span></div>' : '') +
           html +
         '</div>' +
-        '<p class="isc-note">틱 = 이 동작이 시작된 뒤 스크립트가 불린 횟수</p>' +
-        (frames ? '<p class="isc-note">' + esc(state.iscData.frame.text) + '</p>' : '') +
       '</div>'
     );
   }
@@ -7279,41 +7960,22 @@
     if (!top) return '';
     var st = state.isc.stack;
     var prev = st.length > 1 ? iscScreenName(st[st.length - 2]) : '';
+    var name = iscScreenName(top);
     return (
-      '<aside class="trg-aside isc-aside" aria-label="' + esc(iscScreenName(top)) + '">' +
+      '<aside class="trg-aside isc-aside" aria-label="' + esc(name) + '">' +
         DETAIL_RESIZER_HTML +
-        '<div class="trg-aside-head">' +
-          '<div class="trg-aside-title">' +
-            (prev ? '<button type="button" class="u-modal-back" data-isc-back>‹ ' + esc(prev) + '</button>' : '') +
-            '<h2 class="trg-detail-title">' + esc(iscScreenName(top)) + '</h2>' +
-            iscHeadSub(top) +
-          '</div>' +
-          '<button type="button" class="icon-btn" data-isc-close aria-label="닫기">' +
-            '<svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">' +
-              '<path d="M4 4l8 8M12 4l-8 8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>' +
-            '</svg>' +
-          '</button>' +
+        secDetailHead({
+          closeAttr: 'data-isc-close',
+          backAttr: 'data-isc-back',
+          backLabel: prev,
+          pos: secItemPos('iscript')
+        }) +
+        '<div class="trg-aside-body detail-body">' +
+          secDetailTitleBlock(name, iscHeadSub(top)) +
+          iscBody(top) +
         '</div>' +
-        '<div class="trg-aside-body">' + iscBody(top) + '</div>' +
       '</aside>'
     );
-  }
-
-  function iscOpenSheet(opener) {
-    var top = iscTop();
-    if (!top) return;
-    var st = state.isc.stack;
-    openModal({
-      title: iscScreenName(top),
-      subtitleHtml: iscHeadSub(top),
-      back: st.length > 1 ? iscScreenName(st[st.length - 2]) : '',
-      onBack: function () { iscStep(-1); },
-      body: '<div class="trg-detail-body">' + iscBody(top) + '</div>',
-      size: 'md',
-      tall: true,
-      opener: opener,
-      onClose: function () { state.isc.stack = []; }
-    });
   }
 
   function iscRefreshPanel() {
@@ -7321,7 +7983,7 @@
     var split = refs ? refs.body.querySelector('.trg-split') : null;
     if (!split) return;
     var old = split.querySelector('.isc-aside');
-    var html = !state.isc.compact && state.isc.stack.length ? iscPanel() : '';
+    var html = state.isc.stack.length ? iscPanel() : '';
     if (old) old.remove();
     if (html) split.insertAdjacentHTML('beforeend', html);
     split.classList.toggle('has-detail', Boolean(html));
@@ -7337,29 +7999,17 @@
     if (aside) aside.scrollTop = 0;
   }
 
-  function iscShow(opener) {
-    if (trgIsCompact()) iscOpenSheet(opener);
-    else iscRefreshPanel();
+  function iscShow() {
+    iscRefreshPanel();
+    syncLayoutClasses();
   }
 
   // +1 with an entry: one screen deeper; -1: one screen back
-  function iscStep(dir, entry, opener) {
+  function iscStep(dir, entry) {
     state.isc.more = false;
     if (dir > 0) state.isc.stack.push(entry);
     else if (state.isc.stack.length > 1) state.isc.stack.pop();
-    iscShow(opener);
-  }
-
-  function iscBarExtra() {
-    var modes = [
-      ['scripts', '스크립트 <span class="mono">' + state.iscScripts.length + '</span>'],
-      ['ops', '명령 <span class="mono">' + state.iscOps.length + '</span>'],
-      ['rules', '규칙']
-    ];
-    return '<div class="segmented trg-seg" role="group" aria-label="보기">' + modes.map(function (m) {
-      var on = state.isc.mode === m[0];
-      return '<button type="button" class="segmented-btn' + (on ? ' active' : '') + '" data-isc-mode="' + m[0] + '" aria-pressed="' + on + '">' + m[1] + '</button>';
-    }).join('') + '</div>';
+    iscShow();
   }
 
   function iscRulesHtml() {
@@ -7380,7 +8030,6 @@
     var compact = trgIsCompact();
     state.isc.compact = compact;
     if (state.isc.mode === 'rules') return iscRulesHtml();
-    if (!list.length) return '<div class="u-modal-empty">일치 없음</div>';
     var first = state.isc.stack[0];
     var listHtml;
     if (state.isc.mode === 'ops') {
@@ -7394,21 +8043,26 @@
         }
         byTitle[o.group].items.push(o);
       });
+      var orderedOps = [];
+      groups.forEach(function (g) { orderedOps = orderedOps.concat(g.items); });
+      state.sectionList.iscript = orderedOps;
       listHtml = compact
-        ? groups.map(function (g) {
-            return '<div class="chk-group-title">' + esc(g.title) + '</div><div class="trg-list isc-list">' + g.items.map(function (o) {
-              return (
-                '<button type="button" class="trg-item isc-item" data-isc-opl="' + o.code + '">' +
-                  '<span class="trg-no mono">0x' + iscHex2(o.code) + '</span>' +
-                  '<span class="trg-mid">' +
-                    '<span class="trg-name">' + esc(o.name) + '</span>' +
-                    (o.does[0] ? '<span class="trg-ko">' + esc(o.does[0]) + '</span>' : '') +
-                    '<span class="trg-args mono">' + trSplit(iscArgForm(o)) + '</span>' +
-                  '</span>' +
-                '</button>'
-              );
-            }).join('') + '</div>';
-          }).join('')
+        ? (list.length
+            ? groups.map(function (g) {
+                return '<div class="chk-group-title">' + esc(g.title) + '</div><div class="trg-list isc-list">' + g.items.map(function (o) {
+                  return (
+                    '<button type="button" class="trg-item isc-item" data-isc-opl="' + o.code + '">' +
+                      '<span class="trg-no mono">0x' + iscHex2(o.code) + '</span>' +
+                      '<span class="trg-mid">' +
+                        '<span class="trg-name">' + esc(o.name) + '</span>' +
+                        (o.does[0] ? '<span class="trg-ko">' + esc(o.does[0]) + '</span>' : '') +
+                        '<span class="trg-args mono">' + trSplit(iscArgForm(o)) + '</span>' +
+                      '</span>' +
+                    '</button>'
+                  );
+                }).join('') + '</div>';
+              }).join('')
+            : '<div class="empty-state">일치 없음</div>')
         : '<div class="section-table-wrap trg-table-wrap"><table class="sec-table trg-table chk-table isc-table">' +
             '<thead><tr><th>번호</th><th>이름</th><th>인자</th><th>동작</th></tr></thead><tbody>' +
             groups.map(function (g) {
@@ -7417,27 +8071,30 @@
                 return (
                   '<tr class="trg-tr' + (sel ? ' selected' : '') + '" data-isc-opl="' + o.code + '" tabindex="0">' +
                     '<td class="trg-no mono">0x' + iscHex2(o.code) + '</td>' +
-                    '<td><span class="trg-name">' + esc(o.name) + '</span></td>' +
+                    '<td><span class="trg-name" title="' + esc(o.name) + '">' + esc(o.name) + '</span></td>' +
                     '<td class="isc-argc mono">' + trSplit(iscArgForm(o)) + '</td>' +
                     '<td class="trg-ko">' + esc(o.does[0] || '') + '</td>' +
                   '</tr>'
                 );
               }).join('');
             }).join('') +
-          '</tbody></table></div>';
+          '</tbody></table></div>' +
+          (!list.length ? '<div class="empty-state">일치 없음</div>' : '');
     } else {
       listHtml = compact
-        ? '<div class="trg-list isc-list">' + list.map(function (s) {
-            return (
-              '<button type="button" class="trg-item isc-item" data-isc-script="' + s.id + '">' +
-                '<span class="trg-no mono">' + s.id + '</span>' +
-                '<span class="trg-mid">' +
-                  '<span class="trg-name">' + esc(s.name) + '</span>' +
-                  '<span class="trg-args mono">동작 ' + s.anims + ' · 이미지 ' + s.images.length + '</span>' +
-                '</span>' +
-              '</button>'
-            );
-          }).join('') + '</div>'
+        ? (list.length
+            ? '<div class="trg-list isc-list">' + list.map(function (s) {
+                return (
+                  '<button type="button" class="trg-item isc-item" data-isc-script="' + s.id + '">' +
+                    '<span class="trg-no mono">' + s.id + '</span>' +
+                    '<span class="trg-mid">' +
+                      '<span class="trg-name">' + esc(s.name) + '</span>' +
+                      '<span class="trg-args mono">동작 ' + s.anims + ' · 이미지 ' + s.images.length + '</span>' +
+                    '</span>' +
+                  '</button>'
+                );
+              }).join('') + '</div>'
+            : '<div class="empty-state">일치 없음</div>')
         : '<div class="section-table-wrap trg-table-wrap"><table class="sec-table trg-table dat-table isc-table">' +
             '<thead><tr><th>번호</th><th>이름</th><th class="dat-num">동작</th><th class="dat-num">이미지</th></tr></thead><tbody>' +
             list.map(function (s) {
@@ -7445,15 +8102,16 @@
               return (
                 '<tr class="trg-tr' + (sel ? ' selected' : '') + '" data-isc-script="' + s.id + '" tabindex="0">' +
                   '<td class="trg-no mono">' + s.id + '</td>' +
-                  '<td><span class="trg-name">' + esc(s.name) + '</span></td>' +
+                  '<td><span class="trg-name" title="' + esc(s.name) + '">' + esc(s.name) + '</span></td>' +
                   '<td class="dat-num mono">' + s.anims + '</td>' +
                   '<td class="dat-num mono">' + s.images.length + '</td>' +
                 '</tr>'
               );
             }).join('') +
-          '</tbody></table></div>';
+          '</tbody></table></div>' +
+          (!list.length ? '<div class="empty-state">일치 없음</div>' : '');
     }
-    var panel = !compact && state.isc.stack.length ? iscPanel() : '';
+    var panel = state.isc.stack.length ? iscPanel() : '';
     return '<div class="trg-split' + (panel ? ' has-detail' : '') + '"><div class="trg-main">' + listHtml + '</div>' + panel + '</div>';
   }
 
@@ -7497,19 +8155,11 @@
   function iscHandleClick(e) {
     var modeBtn = e.target.closest('[data-isc-mode]');
     if (modeBtn) {
-      var mode = modeBtn.getAttribute('data-isc-mode');
-      if (mode !== state.isc.mode) {
-        state.isc.mode = mode;
-        state.isc.stack = [];
-        var sec = getSection('iscript');
-        if (sec) renderSection(sec);
-        if (!state.scrollLocked) window.scrollTo(0, 0);
-      }
+      secHandleSidePick('iscript', modeBtn.getAttribute('data-isc-mode'));
       return true;
     }
     if (e.target.closest('[data-isc-close]')) {
-      state.isc.stack = [];
-      iscRefreshPanel();
+      closeSecDetail('iscript', true);
       return true;
     }
     if (e.target.closest('[data-isc-back]')) {
@@ -7524,11 +8174,9 @@
     if (iscDetailClick(e)) return true;
     var row = e.target.closest('[data-isc-script], [data-isc-opl]');
     if (row) {
-      state.isc.more = false;
-      state.isc.stack = row.hasAttribute('data-isc-script')
-        ? [{ k: 'script', s: parseInt(row.getAttribute('data-isc-script'), 10) }]
-        : [{ k: 'op', op: parseInt(row.getAttribute('data-isc-opl'), 10) }];
-      iscShow(row);
+      secOpenItem('iscript', [row.hasAttribute('data-isc-script')
+        ? { k: 'script', s: parseInt(row.getAttribute('data-isc-script'), 10) }
+        : { k: 'op', op: parseInt(row.getAttribute('data-isc-opl'), 10) }], true, row);
       return true;
     }
     return false;
@@ -7644,7 +8292,7 @@
     }
     return (
       '<div class="segmented bm-tabs" role="group" aria-label="목록">' + seg + '</div>' +
-      '<input type="search" class="u-modal-search" id="u-bm-search" placeholder="필터" aria-label="필터"' +
+      '<input type="search" class="u-modal-search" id="u-bm-search" placeholder="검색" aria-label="검색"' +
         ' autocomplete="off" spellcheck="false" value="' + esc(m.query) + '">' +
       useSeg +
       '<span class="u-modal-count"></span>'
@@ -7726,7 +8374,7 @@
       opts.subtitle = bs._hexStart + ' · 버튼 ' + bs.buttons.length;
       opts.body = bmSetBody(bs, scr.btnIdx);
       opts.onMount = function (tb, bd) {
-        var hiEl = bd.querySelector(isMobileLayout() || window.innerWidth <= 720 ? '.bt-card[data-bm-hi]' : 'tr[data-bm-hi]');
+        var hiEl = bd.querySelector(isMobileLayout() ? '.bt-card[data-bm-hi]' : 'tr[data-bm-hi]');
         if (hiEl && hiEl.scrollIntoView) hiEl.scrollIntoView({ block: 'nearest' });
       };
     } else if (scr.kind === 'fn') {
@@ -7813,7 +8461,7 @@
 
     openModal({
       title: '유닛 정보 함수',
-      toolbar: '<input type="search" class="u-modal-search" id="u-fn-search" placeholder="필터" aria-label="필터">',
+      toolbar: '<input type="search" class="u-modal-search" id="u-fn-search" placeholder="검색" aria-label="검색">',
       body: '',
       size: 'md',
       opener: opener,
@@ -7875,7 +8523,7 @@
         actions.push('<button type="button" class="compact-btn primary-btn" id="empty-search-all">전체에서 검색</button>');
       }
       els.tableEmpty.innerHTML =
-        '<div>일치하는 주소 없음</div>' +
+        '<div>일치 없음</div>' +
         (actions.length ? '<div class="empty-state-actions">' + actions.join('') + '</div>' : '');
       els.tableEmpty.hidden = false;
       els.loadMoreBar.hidden = true;
@@ -8496,8 +9144,7 @@
         '<div class="kv-card">' +
           '<div class="kv-label">주소</div>' +
           '<div class="kv-val mono">' +
-            '<span>' + esc(row._hex) + '</span>' +
-            '<button type="button" class="copy-mini" data-copy="' + esc(row._hex) + '">복사</button>' +
+            '<button type="button" class="copy-inline" data-copy="' + esc(row._hex) + '" title="주소 복사">' + esc(row._hex) + '</button>' +
           '</div>' +
         '</div>'
       );
@@ -8505,8 +9152,7 @@
         '<div class="kv-card">' +
           '<div class="kv-label">EPD</div>' +
           '<div class="kv-val mono">' +
-            '<span>' + esc(epdDisplay) + '</span>' +
-            '<button type="button" class="copy-mini" data-copy="' + esc(String(epdInfo.epd)) + '">복사</button>' +
+            '<button type="button" class="copy-inline" data-copy="' + esc(String(epdInfo.epd)) + '" title="EPD 복사">' + esc(epdDisplay) + '</button>' +
           '</div>' +
         '</div>'
       );
@@ -8537,8 +9183,7 @@
         '<div class="kv-card' + ((pairSizeAndInit || pairInitAndGroup) ? '' : ' kv-wide') + '">' +
           '<div class="kv-label">초기값</div>' +
           '<div class="kv-val mono">' +
-            '<span>' + esc(row.init) + '</span>' +
-            '<button type="button" class="copy-mini" data-copy="' + esc(row.init) + '">복사</button>' +
+            '<button type="button" class="copy-inline" data-copy="' + esc(row.init) + '">' + esc(row.init) + '</button>' +
           '</div>' +
         '</div>'
       );
@@ -8799,9 +9444,8 @@
         prHtml +=
           '<div class="probe-init-row">' +
             '<span class="muted">초기값</span>' +
-            '<span class="mono" style="display:inline-flex;align-items:center;gap:6px;">' +
-              '<strong>' + esc(pr.init) + '</strong>' +
-              '<button type="button" class="copy-mini" data-copy="' + esc(pr.init) + '">복사</button>' +
+            '<span class="mono">' +
+              '<button type="button" class="copy-inline" data-copy="' + esc(pr.init) + '"><strong>' + esc(pr.init) + '</strong></button>' +
             '</span>' +
           '</div>';
       }
@@ -9236,7 +9880,7 @@
     }
 
     var toolbarHtml =
-      '<input type="search" class="u-modal-search" id="u-union-search" placeholder="필터" aria-label="필터">' +
+      '<input type="search" class="u-modal-search" id="u-union-search" placeholder="검색" aria-label="검색">' +
       '<div class="u-modal-chips" id="u-union-chips">' + groupChipsHtml + '</div>';
 
     var activeGroup = 'all';
@@ -9325,7 +9969,7 @@
       opener: opener,
       onMount: function (tb, bd) {
         renderUnionBody(bd);
-        var actEl = bd.querySelector(window.innerWidth <= 720 ? '.u-union-card[data-union-active="1"]' : 'tr[data-union-active="1"]');
+        var actEl = bd.querySelector(isMobileLayout() ? '.u-union-card[data-union-active="1"]' : 'tr[data-union-active="1"]');
         if (actEl && actEl.scrollIntoView) {
           requestAnimationFrame(function () {
             actEl.scrollIntoView({ block: 'center' });
@@ -9379,7 +10023,7 @@
     if (st.stride) metaParts.push(st.stride.toLocaleString() + 'B × ' + (st.items || 1).toLocaleString());
 
     var toolbarHtml =
-      '<input type="search" class="u-modal-search" id="u-struct-search" placeholder="필터" aria-label="필터">' +
+      '<input type="search" class="u-modal-search" id="u-struct-search" placeholder="검색" aria-label="검색">' +
       '<span class="u-modal-count mono" id="u-struct-count">' + fields.length.toLocaleString() + '개 필드</span>';
 
     function renderStructBody(tb, bd, qStr) {
@@ -9451,7 +10095,7 @@
     if (row.accessNote) subParts.push(row.accessNote.trim());
 
     var toolbarHtml =
-      '<input type="search" class="u-modal-search" id="u-tbl-search" placeholder="필터" aria-label="필터">' +
+      '<input type="search" class="u-modal-search" id="u-tbl-search" placeholder="검색" aria-label="검색">' +
       '<span class="u-modal-count mono" id="u-tbl-count">' + totalRows.toLocaleString() + '건</span>';
 
     function renderTblBody(tb, bd, qStr) {
@@ -9513,7 +10157,7 @@
     var sources = row.internal.sources;
     var metaAddr = row.sg && row._offset !== null ? (row.sg + fmtOffset(row._offset)) : (row._hex || '');
     var toolbarHtml =
-      '<input type="search" class="u-modal-search" id="u-src-search" placeholder="필터" aria-label="필터">' +
+      '<input type="search" class="u-modal-search" id="u-src-search" placeholder="검색" aria-label="검색">' +
       '<span class="u-modal-count mono" id="u-src-count">' + sources.length.toLocaleString() + '건</span>';
 
     function renderSrcBody(tb, bd, qStr) {
@@ -9577,7 +10221,7 @@
 
     document.addEventListener('pointerdown', function (e) {
       var handle = e.target && e.target.closest ? e.target.closest('.detail-resizer') : null;
-      if (!handle || window.innerWidth <= 720 || e.button !== 0) return;
+      if (!handle || isMobileLayout() || e.button !== 0) return;
       e.preventDefault();
       dragging = true;
       activeHandle = handle;
@@ -9611,7 +10255,7 @@
 
     document.addEventListener('dblclick', function (e) {
       var handle = e.target && e.target.closest ? e.target.closest('.detail-resizer') : null;
-      if (!handle || window.innerWidth <= 720) return;
+      if (!handle || isMobileLayout()) return;
       e.preventDefault();
       applyDetailWidth(DETAIL_DEFAULT_W, true);
       if (state.navType === 'struct' && state.viewMode === 'bytemap' && state.bmColsPref === 'auto') {
@@ -9671,8 +10315,9 @@
       if (raw === 'same' || raw === 'sync=same') raw = '';
     }
     var hashSec = getSection(raw);
-    if (hashSec && hashSec.id !== 'dict') {
-      if (state.section !== hashSec.id) setSection(hashSec.id, { updateHash: false });
+    var parsedSec = (hashSec && hashSec.id !== 'dict') ? { sec: hashSec.id, bare: true } : parseSectionHash(raw);
+    if (parsedSec) {
+      applySectionHash(parsedSec);
       return;
     }
     if (state.section !== 'dict') setSection('dict', { updateHash: false });
@@ -9737,17 +10382,31 @@
     }
   }
 
-  /* Mobile Sidebar & Legend Sheet */
+  /* Mobile / Tablet Sidebar Drawer (721..859px, all sidebar sections) & Legend Sheet */
+  function activeSidebarEl() {
+    if (state.section === 'dict') return els.sidebar;
+    var refs = state.sectionPanes && state.sectionPanes[state.section];
+    return (refs && refs.sideEl) || null;
+  }
+
+  function isSidebarOpen() {
+    var el = activeSidebarEl();
+    return Boolean(el && el.classList.contains('open'));
+  }
+
   function openMobileSidebar(scrollToDats) {
-    els.sidebar.classList.add('open');
+    var el = activeSidebarEl();
+    if (!el) return;
+    el.classList.add('open');
     els.sidebarBackdrop.hidden = false;
     els.sidebarToggle.setAttribute('aria-expanded', 'true');
     pushOverlayEntry('sidebar', els.sidebarToggle, null);
     syncLayoutClasses();
-    if (scrollToDats && els.navDatsSection && els.navDatsSection.scrollIntoView) {
+    if (el === els.sidebar && scrollToDats && els.navDatsSection && els.navDatsSection.scrollIntoView) {
       els.navDatsSection.scrollIntoView({ block: 'start' });
     }
-    if (els.sidebarClose) els.sidebarClose.focus();
+    var closeBtn = el === els.sidebar ? els.sidebarClose : el.querySelector('[data-sec-side-close]');
+    if (closeBtn) closeBtn.focus();
   }
 
   function closeMobileSidebar() {
@@ -9770,8 +10429,137 @@
     }
   }
 
+  // Per-section legend HTML for the '?' popover (dict uses the static HTML in index.html)
+  function sectionLegendHtml(secId) {
+    if (secId === 'dat') {
+      return (
+        '<div class="legend-section">' +
+          '<div class="legend-heading">권한</div>' +
+          '<dl class="legend-list legend-list-perm">' +
+            '<dt><span class="badge badge-perm badge-perm-rwc">RW*</span></dt>' +
+            '<dd>게임 값 읽기 · 조건부 쓰기 (범위·유효값·유닛 조건 밖 무시)</dd>' +
+            '<dt><span class="badge badge-perm badge-perm-ro">RO</span></dt>' +
+            '<dd>게임 값 읽기 전용</dd>' +
+            '<dt><span class="badge badge-perm badge-perm-var">VAR</span></dt>' +
+            '<dd>게임과 분리된 저장 칸 · SetTo·Add·Subtract 정상</dd>' +
+            '<dt><span class="badge badge-perm badge-perm-fix">FIX</span></dt>' +
+            '<dd>게임 미연결 · 고정값만 읽힘 (쓰기 무시)</dd>' +
+            '<dt><span class="badge badge-perm badge-perm-na">N/A</span></dt>' +
+            '<dd>SC:R 미지원 (접근 불가 · EUD 오류)</dd>' +
+          '</dl>' +
+          '<p class="legend-line">배지가 없는 주소는 RW</p>' +
+        '</div>' +
+        '<div class="legend-section">' +
+          '<div class="legend-heading" data-tr-whole="ui" data-ko="값 표">값</div>' +
+          '<p class="legend-line">값 옆의 회색 글씨는 저장된 원래 값이나 환산값</p>' +
+        '</div>' +
+        '<div class="legend-section">' +
+          '<div class="legend-heading">하드 코딩</div>' +
+          '<p class="legend-line">게임이 DAT 값이 아니라 항목 번호를 보고 하는 일. 값을 고쳐도 그 번호에 그대로 남음</p>' +
+        '</div>' +
+        '<div class="legend-section">' +
+          '<div class="legend-heading">orders.dat</div>' +
+          '<div class="legend-tags-item">' +
+            '<div class="legend-tags">' +
+              '<span class="trg-tag">한 번</span><span class="legend-sep" aria-hidden="true">·</span>' +
+              '<span class="trg-tag">프레임마다</span><span class="legend-sep" aria-hidden="true">·</span>' +
+              '<span class="trg-tag">9프레임마다</span><span class="legend-sep" aria-hidden="true">·</span>' +
+              '<span class="trg-tag">처리 없음</span>' +
+            '</div>' +
+            '<div class="legend-tags-desc">오더가 처리되는 주기</div>' +
+          '</div>' +
+          '<dl class="legend-list legend-list-auto">' +
+            '<dt><strong class="legend-term">다음 오더</strong></dt>' +
+            '<dd>예약 오더가 있으면 그 오더, 없으면 AI 유닛은 Script (Computer)(156), 그 밖은 units.dat 복귀 명령</dd>' +
+            '<dt><strong class="legend-term">보조 오더</strong></dt>' +
+            '<dd>주 오더와 따로 도는 오더(CUnit+0xA6). 생산 · 은폐 · 크립처럼 주 오더와 함께 이어지는 일을 맡음</dd>' +
+          '</dl>' +
+        '</div>'
+      );
+    }
+    if (secId === 'triggers') {
+      return (
+        '<div class="legend-section">' +
+          '<div class="legend-heading">표시</div>' +
+          '<dl class="legend-list legend-list-auto">' +
+            '<dt>' + trgMarks({ local: true }) + '</dt>' +
+            '<dd>현재 플레이어가 가리키는 플레이어의 화면에만 일어나는 액션</dd>' +
+            '<dt>' + trgMarks({ wait: true }) + '</dt>' +
+            '<dd>안에서 대기를 쓰는 액션. 끝날 때까지 그 트리거가 멈춤</dd>' +
+          '</dl>' +
+        '</div>'
+      );
+    }
+    if (secId === 'chk') {
+      return (
+        '<div class="legend-section">' +
+          '<div class="legend-heading">표시</div>' +
+          '<dl class="legend-list legend-list-auto">' +
+            '<dt>' + chkMark({ skip: true }) + '</dt>' +
+            '<dd>맵 파일에 있어도 게임이 읽지 않는 구역</dd>' +
+          '</dl>' +
+        '</div>'
+      );
+    }
+    if (secId === 'tbl') {
+      return (
+        '<div class="legend-section">' +
+          '<div class="legend-heading">원문</div>' +
+          '<dl class="legend-list legend-list-auto">' +
+            '<dt><span class="tbl-cc mono">0A</span></dt>' +
+            '<dd>글자가 아닌 제어 코드의 16진수 값</dd>' +
+          '</dl>' +
+        '</div>'
+      );
+    }
+    if (secId === 'iscript') {
+      return (
+        '<div class="legend-section">' +
+          '<div class="legend-heading">틱 줄</div>' +
+          '<dl class="legend-list legend-list-auto">' +
+            '<dt><strong class="legend-term">틱</strong></dt>' +
+            '<dd>이 동작이 시작된 뒤 스크립트가 불린 횟수</dd>' +
+            '<dt><strong class="legend-term">프레임</strong></dt>' +
+            '<dd>오더가 이 동작을 건 프레임부터 센 수</dd>' +
+            '<dt><span class="trg-mark trg-mark-note">발사</span></dt>' +
+            '<dd>무기를 쏘거나 기술을 쓰는 명령</dd>' +
+            '<dt><span class="isc-band legend-band-sample"><span class="trg-mark trg-mark-note">끊기지 않음</span></span></dt>' +
+            '<dd>nobrkcodestart와 nobrkcodeend 사이. 오더가 바뀌어도 동작이 안 끊김</dd>' +
+          '</dl>' +
+        '</div>'
+      );
+    }
+    if (secId === 'ai') {
+      return (
+        '<div class="legend-section">' +
+          '<div class="legend-heading">표시</div>' +
+          '<dl class="legend-list legend-list-auto">' +
+            '<dt><span class="trg-tag">로케이션</span></dt>' +
+            '<dd>Run AI Script At Location으로 돌려야 하는 스크립트</dd>' +
+            '<dt><span class="isc-tick mono">+0x…</span></dt>' +
+            '<dd>그 스크립트가 든 파일 맨 처음부터 센 위치. 뛰는 명령이 가리키는 곳</dd>' +
+          '</dl>' +
+        '</div>'
+      );
+    }
+    return '';
+  }
+
   function openLegend() {
+    var secId = state.section || 'dict';
+    if (secId === 'download') return;
     if (els.sectionMenu && !els.sectionMenu.hidden) closeSectionMenu(false);
+    if (els.legendDict && els.legendSec) {
+      if (secId === 'dict') {
+        els.legendDict.hidden = false;
+        els.legendSec.hidden = true;
+      } else {
+        els.legendDict.hidden = true;
+        els.legendSec.innerHTML = sectionLegendHtml(secId);
+        els.legendSec.hidden = false;
+        if (I18N.lang === 'en') trNode(els.legendSec);
+      }
+    }
     els.legendPopover.hidden = false;
     els.legendToggle.setAttribute('aria-expanded', 'true');
     if (isMobileLayout()) {
@@ -9842,7 +10630,7 @@
     });
 
     els.sidebarToggle.addEventListener('click', function () {
-      if (els.sidebar.classList.contains('open')) closeMobileSidebar();
+      if (isSidebarOpen()) closeMobileSidebar();
       else openMobileSidebar(false);
     });
     els.sidebarClose.addEventListener('click', closeMobileSidebar);
@@ -9952,7 +10740,7 @@
       });
     }
 
-    // DAT table sheet (<= 720px): pick a table, the sheet closes, the filter stays
+    // Section scope sheet (<= 720px): pick a scope/table/group, the sheet closes, the filter stays
     if (els.datSheetClose) els.datSheetClose.addEventListener('click', closeDatSheet);
     if (els.datSheet) {
       els.datSheet.addEventListener('click', function (e) {
@@ -9960,10 +10748,19 @@
           closeDatSheet();
           return;
         }
-        var tb = e.target.closest('[data-dat-table]');
-        if (!tb) return;
-        datSetTable(tb.getAttribute('data-dat-table'));
-        closeDatSheet();
+        var item = e.target.closest('[data-sec-scope-val]');
+        if (!item) return;
+        var sId = item.getAttribute('data-sec-scope-sec');
+        var val = item.getAttribute('data-sec-scope-val');
+        var cfg = secScopeItems(sId);
+        if (cfg && val === cfg.cur) {
+          closeDatSheet();
+          return;
+        }
+        var dTop = state.overlayStack.length > 0 ? state.overlayStack[state.overlayStack.length - 1] : null;
+        var reuse = Boolean(dTop && dTop.type === 'datsheet' && dTop.pushed);
+        closeOverlayDirect('datsheet', false);
+        secPickScope(sId, val, { replaceHash: reuse });
       });
     }
 
@@ -10087,56 +10884,17 @@
       els.commonModalBody.addEventListener('click', function (e) {
         // v3.29 dictionary window: the row's own buttons and related rows step inside the window
         if (state.dwin && detailContentClick(e)) return;
-        // Triggers sheet: the EUD line opens the dictionary row detail (inside the dictionary window: the window's next row)
+        // Topic / dictionary window: address link opens dictionary row detail
         var trgRow = e.target.closest('[data-trg-row]');
         if (trgRow) {
           if (state.dwin) openDictModal(trgRow.getAttribute('data-trg-row'), trgRow);
           else trgOpenDictRow(trgRow.getAttribute('data-trg-row'), trgRow);
           return;
         }
-        // DAT sheet: a stat_txt value opens that string in TBL; TBL sheet: a 쓰는 곳 row opens that DAT item
-        // (browser back returns to the sheet before)
-        var tblGo = state.dat.stack.length ? e.target.closest('[data-tbl-go]') : null;
-        if (tblGo) {
-          xsecGo({ sec: 'tbl', tbl: parseInt(tblGo.getAttribute('data-tbl-go'), 10) }, tblGo);
-          return;
-        }
-        // Iscript sheet: animation / op / user rows step inside the sheet; DAT images.iscript values open Iscript
-        if (state.isc.stack.length && iscDetailClick(e)) return;
-        if (state.ai.stack.length && aiDetailClick(e)) return;
+        // Triggers mobile value-list sheet: AI script row opens that script in AI Script
         var trgAi = e.target.closest('[data-trg-ai]');
         if (trgAi) {
           trgOpenAi(trgAi);
-          return;
-        }
-        var iscGo = state.dat.stack.length ? e.target.closest('[data-isc-go]') : null;
-        if (iscGo) {
-          xsecGo({ sec: 'iscript', mode: 'scripts', isc: [{ k: 'script', s: parseInt(iscGo.getAttribute('data-isc-go'), 10) }] }, iscGo);
-          return;
-        }
-        var chkLink = state.chk.sel ? e.target.closest('[data-chk-dat], [data-chk-trg]') : null;
-        if (chkLink) {
-          chkFollow(chkLink);
-          return;
-        }
-        var tblDat = state.tbl.sel ? e.target.closest('[data-tbl-dat]') : null;
-        var tblEntry = tblDat ? tblParseDat(tblDat.getAttribute('data-tbl-dat')) : null;
-        if (tblEntry) {
-          xsecGo({ sec: 'dat', dat: [tblEntry] }, tblDat);
-          return;
-        }
-        // DAT sheet: a link value steps into that table's item in the same sheet
-        var datGo = state.dat.stack.length ? e.target.closest('[data-dat-go]') : null;
-        if (datGo) {
-          var datEntry = datParseGo(datGo.getAttribute('data-dat-go'));
-          if (datEntry) datStep(1, datEntry, datGo);
-          return;
-        }
-        // Triggers sheet: a named value cell turns the sheet into that argument's value list
-        var trgArg = e.target.closest('[data-trg-arg]');
-        var sheetOp = trgArg ? state.trgOps.get(state.trg.sheetOp) : null;
-        if (sheetOp) {
-          trgOpenValues(sheetOp, parseInt(trgArg.getAttribute('data-trg-arg'), 10), trgArg);
           return;
         }
         // Button modal: a set row / function address steps one screen deeper inside the same modal
@@ -10343,12 +11101,36 @@
       if (!pane) return;
       var sec = getSection(pane.getAttribute('data-section'));
       if (!sec) return;
+      if (e.target.closest('[data-sec-side-close]')) {
+        closeMobileSidebar();
+        return;
+      }
+      var scopeBtn = e.target.closest('[data-sec-scope]');
+      if (scopeBtn) {
+        openSecScopeSheet(scopeBtn.getAttribute('data-sec-scope'), scopeBtn);
+        return;
+      }
+      var prevBtn = e.target.closest('[data-sec-prev]');
+      if (prevBtn) {
+        secNavigateDetail(sec.id, -1);
+        return;
+      }
+      var nextBtn = e.target.closest('[data-sec-next]');
+      if (nextBtn) {
+        secNavigateDetail(sec.id, 1);
+        return;
+      }
       if (sec.id === 'triggers' && trgHandleClick(e)) return;
       if (sec.id === 'dat' && datHandleClick(e)) return;
       if (sec.id === 'tbl' && tblHandleClick(e)) return;
       if (sec.id === 'chk' && chkHandleClick(e)) return;
       if (sec.id === 'iscript' && iscHandleClick(e)) return;
       if (sec.id === 'ai' && aiHandleClick(e)) return;
+      var topBtn = e.target.closest('[data-scroll-top]');
+      if (topBtn) {
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+        return;
+      }
       var copyBtn = e.target.closest('[data-copy]');
       if (copyBtn) {
         copyFrom(copyBtn);
@@ -10523,6 +11305,20 @@
         return;
       }
 
+      var openSide = activeSidebarEl();
+      if (openSide && openSide.classList.contains('open')) {
+        if (e.key === 'Tab') {
+          handleDialogTabTrap(e, openSide);
+          return;
+        }
+        if (e.key === 'Escape') {
+          e.preventDefault();
+          closeMobileSidebar();
+          return;
+        }
+        return;
+      }
+
       if (els.sectionMenu && !els.sectionMenu.hidden) {
         if (e.key === 'Escape') {
           e.preventDefault();
@@ -10546,42 +11342,24 @@
       }
 
       if (e.key === 'Escape') {
+        var escRefs = state.section !== 'dict' && state.sectionPanes ? state.sectionPanes[state.section] : null;
+        var isEscSecFilter = Boolean(escRefs && escRefs.filter && document.activeElement === escRefs.filter);
         if (!els.legendPopover.hidden) {
           e.preventDefault();
           closeLegend();
-        } else if (els.sidebar.classList.contains('open')) {
+        } else if (isSidebarOpen()) {
           e.preventDefault();
           closeMobileSidebar();
-        } else if (!els.detailPanel.hidden) {
+        } else if (state.section === 'dict' && !els.detailPanel.hidden) {
           e.preventDefault();
           closeDetail(true);
-        } else if (state.section === 'triggers' && state.trg.sel) {
+        } else if (state.section !== 'dict' && secHasDetail(state.section)) {
           e.preventDefault();
-          state.trg.sel = '';
-          state.trg.view = -1;
-          trgRefreshPanel();
-        } else if (state.section === 'dat' && state.dat.stack.length) {
-          e.preventDefault();
-          state.dat.stack = [];
-          datRefreshPanel();
-        } else if (state.section === 'tbl' && state.tbl.sel) {
-          e.preventDefault();
-          state.tbl.sel = 0;
-          tblRefreshPanel();
-        } else if (state.section === 'ai' && state.ai.stack.length) {
-          e.preventDefault();
-          state.ai.stack = [];
-          aiRefreshPanel();
-        } else if (state.section === 'iscript' && state.isc.stack.length) {
-          e.preventDefault();
-          state.isc.stack = [];
-          iscRefreshPanel();
-        } else if (state.section === 'chk' && state.chk.sel) {
-          e.preventDefault();
-          state.chk.sel = '';
-          chkRefreshPanel();
+          closeSecDetail(state.section, true);
         } else if (isSearchInput) {
           els.searchInput.blur();
+        } else if (isEscSecFilter) {
+          escRefs.filter.blur();
         }
         return;
       }
@@ -10593,15 +11371,51 @@
           return;
         }
         var secRefs = state.sectionPanes && state.sectionPanes[state.section];
-        if (e.key === '[' && !inInput && !e.ctrlKey && !e.metaKey && !e.altKey && window.innerWidth >= 860 && secRefs && secRefs.side) {
+        var isSecFilter = Boolean(secRefs && secRefs.filter && document.activeElement === secRefs.filter);
+        if (e.key === '[' && !inInput && !e.ctrlKey && !e.metaKey && !e.altKey && isSidebarPinned() && secRefs && secRefs.side) {
           e.preventDefault();
           setDesktopSidebarCollapsed(!document.body.classList.contains('sidebar-collapsed'));
           return;
         }
-        if (e.key === '/' && !inInput && !e.ctrlKey && !e.metaKey && !e.altKey && secRefs && secRefs.filter) {
+        if (e.key === '/' && !inInput && !e.ctrlKey && !e.metaKey && !e.altKey && secRefs && secRefs.filter && !secRefs.filter.hidden) {
           e.preventDefault();
           secRefs.filter.focus();
           secRefs.filter.select();
+          return;
+        }
+        if (!els.legendPopover.hidden) return;
+        if ((isSecFilter || !inInput) && !e.ctrlKey && !e.metaKey && !e.altKey) {
+          if (e.key === 'ArrowDown') {
+            if (secActiveList(state.section).length) {
+              e.preventDefault();
+              secMoveKeyboardFocus(state.section, 1);
+            }
+            return;
+          }
+          if (e.key === 'ArrowUp') {
+            if (secActiveList(state.section).length) {
+              e.preventDefault();
+              secMoveKeyboardFocus(state.section, -1);
+            }
+            return;
+          }
+          if (e.key === 'Enter' && (isSecFilter || (tag !== 'BUTTON' && tag !== 'A' && tag !== 'SUMMARY'))) {
+            var eList = secActiveList(state.section);
+            if (eList.length) {
+              e.preventDefault();
+              var fk = state.sectionFocus && state.sectionFocus[state.section];
+              var pickItem = eList[0];
+              if (fk) {
+                for (var ei = 0; ei < eList.length; ei++) {
+                  if (secItemKey(state.section, eList[ei]) === fk) { pickItem = eList[ei]; break; }
+                }
+              }
+              var sOpener = isSecFilter ? secRefs.filter : document.activeElement;
+              if (isSecFilter) secRefs.filter.blur();
+              var sSpec = secItemToSpec(state.section, pickItem);
+              if (sSpec !== null) secOpenItem(state.section, sSpec, true, sOpener);
+            }
+          }
         }
         return;
       }
@@ -10641,7 +11455,7 @@
       }
 
       if (!inInput && !e.ctrlKey && !e.metaKey && !e.altKey) {
-        if (e.key === '[' && window.innerWidth >= 860) {
+        if (e.key === '[' && isSidebarPinned()) {
           e.preventDefault();
           setDesktopSidebarCollapsed(!document.body.classList.contains('sidebar-collapsed'));
           return;
@@ -10665,6 +11479,9 @@
     });
 
     window.addEventListener('resize', function () {
+      if (isSidebarOpen() && (isMobileLayout() || isSidebarPinned())) {
+        closeOverlayDirect('sidebar', false);
+      }
       var nowMobile = isMobileLayout();
       if (nowMobile !== state.wasMobile) {
         state.wasMobile = nowMobile;
@@ -10674,9 +11491,10 @@
         syncControlsSubVisibility();
         if (state.section !== 'dict') renderSection(getSection(state.section));
       }
-      // DAT draws one list form (rows <= 720px, table above): redraw when the width crosses that line
+      // Sections draw one list form (rows <= 720px, table above): redraw when the width crosses that line
       if (state.section === 'dat' && trgIsCompact() !== state.dat.compact) renderSection(getSection('dat'));
       if (state.section === 'tbl' && trgIsCompact() !== state.tbl.compact) renderSection(getSection('tbl'));
+      else if (state.section === 'tbl' && state.tbl.sel > 0) tblSyncExpand();
       if (state.section === 'chk' && trgIsCompact() !== state.chk.compact) renderSection(getSection('chk'));
       if (state.section === 'iscript' && trgIsCompact() !== state.isc.compact) renderSection(getSection('iscript'));
       if (state.section === 'ai' && trgIsCompact() !== state.ai.compact) renderSection(getSection('ai'));
@@ -10717,9 +11535,11 @@
           var top = state.overlayStack[state.overlayStack.length - 1];
           closeOverlayDirect(top.type, true);
         }
-        // A detail opened from a section pane returns to that section
-        var backSec = getSection(decodeURIComponent((window.location.hash || '').replace(/^#/, '')).trim());
-        if (backSec && backSec.id !== state.section) applyHashFromLocation();
+        // A detail opened from another section returns to that section
+        var backRaw = decodeURIComponent((window.location.hash || '').replace(/^#/, '')).trim();
+        var backParsed = parseSectionHash(backRaw);
+        if (backParsed && backParsed.sec !== state.section) applyHashFromLocation();
+        else if (!backParsed && state.section !== 'dict') applyHashFromLocation();
         return;
       }
       if (e.state && typeof e.state.jumpIndex === 'number') {
@@ -10787,6 +11607,7 @@
     applySectionVisibility();
     renderSectionTabs();
     els.searchInput.value = '';
+    detachDetailOverlays();
     closeOverlayDirect('detail', false);
     setUrlHash('');
     renderSidebar();
@@ -10806,6 +11627,8 @@
     els.legendToggle = $('legend-toggle');
     els.gsToggle = $('gs-toggle');
     els.legendPopover = $('legend-popover');
+    els.legendDict = els.legendPopover ? els.legendPopover.querySelector('.legend-content:not(#legend-sec)') : null;
+    els.legendSec = $('legend-sec');
     els.legendBackdrop = $('legend-backdrop');
     els.legendClose = $('legend-close');
     els.themeToggle = $('theme-toggle');
@@ -10824,6 +11647,7 @@
     els.navDats = $('nav-dats');
     els.navGroups = $('nav-groups');
 
+    els.searchRow = $('search-row');
     els.searchInput = $('search-input');
     els.searchClear = $('search-clear');
     els.controlsSub = $('controls-sub');
@@ -10885,6 +11709,7 @@
     els.sectionSheetClose = $('section-sheet-close');
     els.sectionSheetBody = $('section-sheet-body');
     els.datSheet = $('dat-sheet');
+    els.datSheetTitle = $('dat-sheet-title');
     els.datSheetClose = $('dat-sheet-close');
     els.datSheetBody = $('dat-sheet-body');
     els.appShell = $('section-dict');
