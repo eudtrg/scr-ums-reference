@@ -382,6 +382,7 @@
     commonModalOnClose: null,
     commonModalOnBack: null,
     btnModal: null,        // button modal: { stack: [screen], tab: 'sets' | 'fns', query, fnUse, listScroll }
+    dwin: null,            // dictionary window: { line: [{ key, title, show }], onClose } while it is open (v3.29)
 
     sortKey: 'addr',
     sortDir: 'asc',
@@ -469,7 +470,8 @@
     '구조체 ({n})', 'DAT 표 ({n})', '분류 ({n})', '{n}개 필드', '{n}개 항목', '주소 {n} · 구조체 · DAT 표',
     '주소 {n}', '조건 {n}', '액션 {n}', '조건 {a} · 액션 {b}', '표 {n}', '구역 {n}', '문자열 {n}', '스크립트 {n}', '스크립트 {a} · 명령 {b}',
     'JSON {n}개 · {s}', '명령 {n}', '인자 {n}', '쓰는 스크립트 {n}', '더 보기 (+{n}건)', '{n}건 더', '연관 주소 ({n})', '공용체 · 별칭 ({n})',
-    '셋 #{n} · 버튼[{b}]', '{s} 외', '유닛 {n}', '복사됨: {s}', 'stat_txt {n}', 'Fastest {n}초', '인구 {n}', '{n}칸', '{n} px/프레임'
+    '셋 #{n} · 버튼[{b}]', '{s} 외', '유닛 {n}', '복사됨: {s}', 'stat_txt {n}', 'Fastest {n}초', '인구 {n}', '{n}칸', '{n} px/프레임',
+    'Dict ›'
   ];
   var I18N = { lang: 'ko', en: null, loading: false, maps: {}, re: {}, busy: false };
   var TR_SECTIONS = ['orders', 'buttons', 'tags', 'topics', 'dict', 'triggers', 'dat', 'chk', 'tbl', 'iscript', 'ai', 'download'];
@@ -883,13 +885,13 @@
       var topic = e.target.closest('[data-open-topic]');
       if (topic) {
         e.preventDefault();
-        openTopicModal(topic.getAttribute('data-open-topic'), topic);
+        dwinGo('topic:' + topic.getAttribute('data-open-topic'), function () { openTopicModal(topic.getAttribute('data-open-topic'), topic); });
         return;
       }
       var open = e.target.closest('[data-open-colors]');
       if (open) {
         e.preventDefault();
-        openColorsModal(open.getAttribute('data-open-colors'), open);
+        dwinGo('colors', function () { openColorsModal(open.getAttribute('data-open-colors'), open); });
         return;
       }
       if (!e.target.closest('#common-modal')) return;
@@ -955,7 +957,7 @@
   function keysInit() {
     document.addEventListener('click', function (e) {
       var open = e.target.closest('[data-open-keys]');
-      if (open) openKeysModal(open);
+      if (open) dwinGo('keys', function () { openKeysModal(open); });
     });
   }
 
@@ -992,7 +994,8 @@
     }
     var back = '';
     var onBack = null;
-    var sheetOp = opener && els.commonModal.contains(opener) && state.trg.sheetOp ? state.trgOps.get(state.trg.sheetOp) : null;
+    // (inside the dictionary window the back line is the window's, not the Triggers sheet's)
+    var sheetOp = !state.dwin && opener && els.commonModal.contains(opener) && state.trg.sheetOp ? state.trgOps.get(state.trg.sheetOp) : null;
     if (sheetOp) {
       var argIdx = state.trg.sheetArg;
       back = argIdx >= 0 ? sheetOp.args[argIdx].name : sheetOp.name;
@@ -1360,10 +1363,11 @@
     if (col) datFocusCol(col.name);
   }
 
-  // The column's dictionary row in a DAT item detail (사전 ›, v3.24.1 at the end of the address line)
+  // The column's dictionary row in a DAT item detail (at the end of the address line): v3.29 opens the dictionary window.
+  // The text has no Korean, so the English screen changes it as an element template (Dictionary ›)
   function datDictLink(t, col) {
     var id = datColLinks().toRow.get(t.id + ':' + col.name);
-    return id ? '<button type="button" class="trg-val-link dat-dict-link" data-goto-dict="' + esc(id) + '">사전 ›</button>' : '';
+    return id ? '<button type="button" class="trg-val-link dat-dict-link" data-open-dict="' + esc(id) + '" data-tr-tpl="Dict ›">Dict ›</button>' : '';
   }
 
   function datFocusCol(name) {
@@ -1509,6 +1513,66 @@
     }
   }
 
+  /* v3.29 dictionary window: a DAT item's 'Dict ›' opens that dictionary row in the common modal; the section and the
+     DAT item stay. What is opened inside it (another row, the DAT values, a topic, a table ...) is the next step of the
+     same modal ('‹ <the screen before>', one browser back each). state.dwin = { line: [{ key, title, show }], onClose }
+     holds the screens from the first to the one shown; on a phone the first is the DAT item sheet the link sits in
+     (host). A screen already in the line is returned to instead of added; closing the modal ends the line. */
+  function openDictModal(rowId, opener) {
+    var row = state.rowById.get(rowId);
+    if (!state.dwin) {
+      state.dwin = els.commonModal.hidden ? { line: [], onClose: null }
+        : { line: [{ key: '', host: true, show: function () { datOpenSheet(); } }], onClose: state.commonModalOnClose };
+    }
+    dwinGo('row:' + rowId, function () {
+      openModal({
+        title: detailTitle(row),
+        subtitleHtml: row._secondary ? '<span class="dat-ko">' + esc(row._secondary) + '</span>' : '',
+        body: '<div class="dict-win-body">' + detailContentHtml(row, true) + '</div>',
+        footer: '<button type="button" class="trg-val-link dat-col-open-sec" data-goto-dict="' + esc(row.id) + '">EUD Dictionary에서 열기 ›</button>',
+        size: 'md',
+        opener: opener
+      });
+      els.commonModalDialog.classList.add('dict-win');
+      els.commonModalDialog.setAttribute('data-tr-sec', 'dict');  // the row's text from the dictionary's own tables
+    });
+  }
+
+  // A screen opened inside the dictionary window: the step it already has, or the next step (openModal adds it to the line)
+  function dwinGo(key, show) {
+    var w = state.dwin;
+    if (!w) {
+      show();
+      return;
+    }
+    for (var i = 0; i < w.line.length; i++) {
+      if (w.line[i].key === key) {
+        if (i < w.line.length - 1) history.go(i + 1 - w.line.length);
+        return;
+      }
+    }
+    w.next = { key: key, show: show };
+    show();
+    w.next = null;
+  }
+
+  // One step back in the dictionary window: the screen before (on a phone the DAT item sheet at the start of the line)
+  function dwinBack() {
+    var w = state.dwin;
+    if (state.commonModalOnClose) state.commonModalOnClose();  // what the screen left would do on closing
+    w.line.pop();
+    var prev = w.line[w.line.length - 1];
+    if (prev.host) state.dwin = null;
+    prev.show();
+  }
+
+  // Leave the dictionary window for a section: the modal closes with all its steps first (through history when it has entries)
+  function dwinLeave(go) {
+    closeCommonModal();
+    if (els.commonModal.hidden) go();
+    else window.addEventListener('popstate', function () { go(); }, { once: true });
+  }
+
   /* v3.26.1 cross-section back button: shown at the top-left of the arrived section after an in-page link */
   function setXsecBack(secId) {
     state.xsecBackSec = secId || '';
@@ -1545,20 +1609,27 @@
         history.back();
         return;
       }
+      var openDict = e.target.closest('[data-open-dict]');
+      if (openDict) {
+        openDictModal(openDict.getAttribute('data-open-dict'), openDict);
+        return;
+      }
       var openDat = e.target.closest('[data-open-dat-col]');
       if (openDat) {
         var dp = openDat.getAttribute('data-open-dat-col').split(':');
-        openDatColModal(dp[0], dp[1], openDat);
+        dwinGo('datcol:' + dp[0] + ':' + dp[1], function () { openDatColModal(dp[0], dp[1], openDat); });
         return;
       }
       var toDat = e.target.closest('[data-goto-dat]');
       if (toDat) {
         var p = toDat.getAttribute('data-goto-dat').split(':');
-        datGotoCol(p[0], p[1], toDat);
+        if (state.dwin) dwinLeave(function () { datGotoCol(p[0], p[1], null); });
+        else datGotoCol(p[0], p[1], toDat);
         return;
       }
+      // the dictionary window's foot: that row in the EUD Dictionary section
       var toDict = e.target.closest('[data-goto-dict]');
-      if (toDict) trgOpenDictRow(toDict.getAttribute('data-goto-dict'), toDict);
+      if (toDict) dwinLeave(function () { trgOpenDictRow(toDict.getAttribute('data-goto-dict'), null); });
     });
   }
 
@@ -2004,11 +2075,14 @@
     } else if (type === 'common') {
       if (els.commonModal) els.commonModal.hidden = true;
       state.modalSteps = [];
+      var dwin = state.dwin;
+      state.dwin = null;
       if (typeof state.commonModalOnClose === 'function') {
         var cb = state.commonModalOnClose;
         state.commonModalOnClose = null;
         try { cb(); } catch (e) {}
       }
+      if (dwin && dwin.onClose) dwin.onClose();  // v3.29: the DAT item sheet the dictionary window was opened in
     } else if (type === 'scope') {
       if (els.scopeSheet) els.scopeSheet.hidden = true;
     } else if (type === 'section') {
@@ -8375,11 +8449,16 @@
     return '<ul class="detail-bullets' + (extraCls ? (' ' + extraCls) : '') + '">' + lis + '</ul>';
   }
 
-  function renderDetailContent(row) {
+  function detailTitle(row) {
+    return row._primary || '(' + (KIND_SHORT[row.k] || '이름 없음') + ')';
+  }
+
+  // The detail of a dictionary row as HTML, drawn in the detail panel and in the dictionary window (inWin: the window's
+  // head shows the two name lines, so the content starts at the badges)
+  function detailContentHtml(row, inWin) {
     var html = [];
 
     // 1. Title & top badges ([perm] first, no EUDDB tags in public)
-    var mainTitle = row._primary || '(' + (KIND_SHORT[row.k] || '이름 없음') + ')';
     var topBadges = renderPermBadge(row.perm);
     if (row._cat === 'non-engine') {
       if (row.k === 'unknown') {
@@ -8402,8 +8481,8 @@
 
     html.push(
       '<div class="detail-title-block">' +
-        '<h2 class="detail-title">' + esc(mainTitle) + '</h2>' +
-        (row._secondary ? '<div class="detail-subtitle">' + esc(row._secondary) + '</div>' : '') +
+        (inWin ? '' : '<h2 class="detail-title">' + esc(detailTitle(row)) + '</h2>' +
+          (row._secondary ? '<div class="detail-subtitle">' + esc(row._secondary) + '</div>' : '')) +
         '<div class="detail-badges-top">' + topBadges + '</div>' +
       '</div>'
     );
@@ -8968,8 +9047,79 @@
       html.push('<div class="detail-footer-meta">' + metaParts.join('') + '</div>');
     }
 
-    els.detailBody.innerHTML = html.join('');
+    return html.join('');
+  }
+
+  function renderDetailContent(row) {
+    els.detailBody.innerHTML = detailContentHtml(row, false);
     els.detailBody.scrollTop = 0;
+  }
+
+  // Clicks on a row's detail content, in the detail panel or in the dictionary window; true when handled. From the panel
+  // each opens as before; inside the window it is the window's next step (a related row: the window's next row)
+  function detailContentClick(e) {
+    var unionBtn = e.target.closest('[data-open-union-modal]');
+    if (unionBtn) {
+      var uRow = state.rowById.get(unionBtn.getAttribute('data-open-union-modal'));
+      dwinGo('union', function () { openUnionModal(uRow, unionBtn); });
+      return true;
+    }
+    var prevStBtn = e.target.closest('[data-preview-struct]');
+    if (prevStBtn) {
+      var stId = prevStBtn.getAttribute('data-preview-struct');
+      dwinGo('struct:' + stId, function () { openStructPreviewModal(stId, prevStBtn); });
+      return true;
+    }
+    var expTblBtn = e.target.closest('[data-expand-table]');
+    if (expTblBtn) {
+      var tRow = state.rowById.get(expTblBtn.getAttribute('data-expand-table'));
+      if (tRow) dwinGo('table:' + tRow.id, function () { openTableExpandModal(tRow, expTblBtn); });
+      return true;
+    }
+    var expSrcBtn = e.target.closest('[data-expand-sources]');
+    if (expSrcBtn) {
+      e.preventDefault();
+      e.stopPropagation();
+      var sRow = state.rowById.get(expSrcBtn.getAttribute('data-expand-sources'));
+      if (sRow) dwinGo('sources:' + sRow.id, function () { openSourcesExpandModal(sRow, expSrcBtn); });
+      return true;
+    }
+    var relBtn = e.target.closest('[data-open-related]');
+    if (relBtn) {
+      if (state.dwin) openDictModal(relBtn.getAttribute('data-open-related'), relBtn);
+      else openDetailRelated(relBtn.getAttribute('data-open-related'));
+      return true;
+    }
+    var uinfoBtn = e.target.closest('[data-open-uinfo-modal]');
+    if (uinfoBtn) {
+      dwinGo('uinfo', function () { openUnitInfoModal(uinfoBtn); });
+      return true;
+    }
+    if (e.target.id === 'detail-open-btnsets') {
+      // A dictionary address search inside a set opens the modal straight on that set
+      // (the row's own address 0x515BE8 means the row itself: the modal opens on the lists)
+      var spq = state.parsedQuery;
+      var sumRow = state.rowById.get(FN_KIND_ROW.button);
+      var setHit = spq && spq.type === 'address' && !(sumRow && spq.addr === sumRow._addr) ? matchButtonSetAddress(spq.addr) : null;
+      var setsBtn = e.target;
+      dwinGo('buttons', function () { openButtonsModal(setsBtn, setHit); });
+      return true;
+    }
+    return false;
+  }
+
+  // Lazy render large internal.sources lists only on first expand (the detail panel and the dictionary window)
+  function lazySourcesToggle(e) {
+    var det = e.target;
+    if (!det || det.tagName !== 'DETAILS' || !det.open) return;
+    var rid = det.getAttribute('data-lazy-sources');
+    if (!rid || det.getAttribute('data-rendered') === '1') return;
+    var row = state.rowById.get(rid);
+    var body = det.querySelector('.internal-sources-body');
+    if (row && row.internal && body) {
+      body.innerHTML = renderInternalSourcesHtml(row.internal.sources);
+      det.setAttribute('data-rendered', '1');
+    }
   }
 
   /* Universal Lookup Modal (#common-modal) */
@@ -8978,6 +9128,7 @@
     var o = opts || {};
     els.commonModalDialog.classList.remove('u-modal-md', 'u-modal-lg', 'u-modal-xl', 'u-modal-tall', 'topic-modal', 'dl-modal', 'gs-modal', 'keys-modal');
     els.commonModalDialog.classList.remove('dat-col-modal');
+    els.commonModalDialog.classList.remove('dict-win');
     els.commonModalDialog.removeAttribute('data-tr-sec');
     els.commonModalTitle.removeAttribute('data-tr-sec');
     els.commonModalBack.removeAttribute('data-tr-sec');
@@ -8989,14 +9140,35 @@
     // tall: fixed height so screens stepped inside one modal do not jump in size
     if (o.tall) els.commonModalDialog.classList.add('u-modal-tall');
 
+    // v3.29 dictionary window: a new screen joins the line as a step (the screen it leaves keeps its title for the back
+    // line); a screen without a back line of its own gets the line's
+    var w = state.dwin;
+    var back = o.back;
+    var onBack = o.onBack;
+    var lineStep = false;
+    if (w) {
+      if (w.next) {
+        if (w.line.length) {
+          w.line[w.line.length - 1].title = els.commonModalTitle.textContent;
+          lineStep = true;
+        }
+        w.line.push(w.next);
+        w.next = null;
+      }
+      if (!back && w.line.length > 1) {
+        back = w.line[w.line.length - 2].title;
+        onBack = dwinBack;
+      }
+    }
+
     // Optional one-step back line above the title ('‹ 묶음'); onBack runs on click
     if (els.commonModalBack) {
-      els.commonModalBack.textContent = o.back ? '‹ ' + o.back : '';
-      els.commonModalBack.hidden = !o.back;
+      els.commonModalBack.textContent = back ? '‹ ' + back : '';
+      els.commonModalBack.hidden = !back;
     }
-    state.commonModalOnBack = (o.back && typeof o.onBack === 'function') ? o.onBack : null;
+    state.commonModalOnBack = (back && typeof onBack === 'function') ? onBack : null;
     if (!state.modalSteps) state.modalSteps = [];
-    if (state.commonModalOnBack && !els.commonModal.hidden && !state.modalBackNav) {
+    if (state.commonModalOnBack && !els.commonModal.hidden && !state.modalBackNav && (!w || o.back || lineStep)) {
       state.modalSteps.push(state.commonModalOnBack);
       try { history.pushState({ eudOverlay: 'common', depth: state.overlayStack.length, modalStep: state.modalSteps.length }, '', window.location.href); } catch (e) {}
     }
@@ -9166,7 +9338,8 @@
             renderUnionBody(bd);
           });
         }
-        tb.addEventListener('click', function (e) {
+        // on the chip row, redrawn with each opening (a listener on the toolbar itself would add up)
+        tb.querySelector('#u-union-chips').addEventListener('click', function (e) {
           var chip = e.target.closest('[data-union-grp]');
           if (!chip) return;
           activeGroup = chip.getAttribute('data-union-grp') || 'all';
@@ -9912,10 +10085,13 @@
         if (e.target === els.commonModal) closeCommonModal();
       });
       els.commonModalBody.addEventListener('click', function (e) {
-        // Triggers sheet: the EUD line opens the dictionary row detail
+        // v3.29 dictionary window: the row's own buttons and related rows step inside the window
+        if (state.dwin && detailContentClick(e)) return;
+        // Triggers sheet: the EUD line opens the dictionary row detail (inside the dictionary window: the window's next row)
         var trgRow = e.target.closest('[data-trg-row]');
         if (trgRow) {
-          trgOpenDictRow(trgRow.getAttribute('data-trg-row'), trgRow);
+          if (state.dwin) openDictModal(trgRow.getAttribute('data-trg-row'), trgRow);
+          else trgOpenDictRow(trgRow.getAttribute('data-trg-row'), trgRow);
           return;
         }
         // DAT sheet: a stat_txt value opens that string in TBL; TBL sheet: a 쓰는 곳 row opens that DAT item
@@ -10251,64 +10427,11 @@
         copyFrom(copyBtn);
         return;
       }
-      var unionBtn = e.target.closest('[data-open-union-modal]');
-      if (unionBtn) {
-        var uRow = state.rowById.get(unionBtn.getAttribute('data-open-union-modal'));
-        openUnionModal(uRow, unionBtn);
-        return;
-      }
-      var prevStBtn = e.target.closest('[data-preview-struct]');
-      if (prevStBtn) {
-        openStructPreviewModal(prevStBtn.getAttribute('data-preview-struct'), prevStBtn);
-        return;
-      }
-      var expTblBtn = e.target.closest('[data-expand-table]');
-      if (expTblBtn) {
-        var tRow = state.rowById.get(expTblBtn.getAttribute('data-expand-table'));
-        if (tRow) openTableExpandModal(tRow, expTblBtn);
-        return;
-      }
-      var expSrcBtn = e.target.closest('[data-expand-sources]');
-      if (expSrcBtn) {
-        e.preventDefault();
-        e.stopPropagation();
-        var sRow = state.rowById.get(expSrcBtn.getAttribute('data-expand-sources'));
-        if (sRow) openSourcesExpandModal(sRow, expSrcBtn);
-        return;
-      }
-      var relBtn = e.target.closest('[data-open-related]');
-      if (relBtn) {
-        openDetailRelated(relBtn.getAttribute('data-open-related'));
-        return;
-      }
-      var uinfoBtn = e.target.closest('[data-open-uinfo-modal]');
-      if (uinfoBtn) {
-        openUnitInfoModal(uinfoBtn);
-        return;
-      }
-      if (e.target.id === 'detail-open-btnsets') {
-        // A dictionary address search inside a set opens the modal straight on that set
-        // (the row's own address 0x515BE8 means the row itself: the modal opens on the lists)
-        var spq = state.parsedQuery;
-        var sumRow = state.rowById.get(FN_KIND_ROW.button);
-        var setHit = spq && spq.type === 'address' && !(sumRow && spq.addr === sumRow._addr) ? matchButtonSetAddress(spq.addr) : null;
-        openButtonsModal(e.target, setHit);
-      }
+      detailContentClick(e);
     });
 
-    // Lazy render large internal.sources lists only on first expand
-    els.detailBody.addEventListener('toggle', function (e) {
-      var det = e.target;
-      if (!det || det.tagName !== 'DETAILS' || !det.open) return;
-      var rid = det.getAttribute('data-lazy-sources');
-      if (!rid || det.getAttribute('data-rendered') === '1') return;
-      var row = state.rowById.get(rid);
-      var body = det.querySelector('.internal-sources-body');
-      if (row && row.internal && body) {
-        body.innerHTML = renderInternalSourcesHtml(row.internal.sources);
-        det.setAttribute('data-rendered', '1');
-      }
-    }, true);
+    els.detailBody.addEventListener('toggle', lazySourcesToggle, true);
+    els.commonModalBody.addEventListener('toggle', lazySourcesToggle, true);
 
     function scrollPageToTop() {
       window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -10575,9 +10698,12 @@
       // v3.23: one stepped screen of the common modal back (the screen before it, as its ‹ name button does)
       if (state.modalSteps && state.modalSteps.length && els.commonModal && !els.commonModal.hidden &&
           ((e.state && e.state.modalStep) || 0) < state.modalSteps.length) {
-        var stepBack = state.modalSteps.pop();
+        // v3.29: a jump back over several steps (a screen already in the dictionary window's line) takes each in turn
+        var toStep = (e.state && e.state.modalStep) || 0;
         state.modalBackNav = true;
-        try { stepBack(); } finally { state.modalBackNav = false; }
+        try {
+          while (state.modalSteps.length > toStep) state.modalSteps.pop()();
+        } finally { state.modalBackNav = false; }
         return;
       }
       // TBL / DAT entries written by a step between the two details redraw that view (xsecGo)

@@ -1110,6 +1110,22 @@ html[lang="en"] .dat-col-modal .u-modal-subtitle {
   }
 }
 
+/* v3.29 dictionary window (a DAT item's Dict › link): the 640px frame of the DAT column values window; the row's detail
+   blocks stack as in the detail panel; the Korean name line is hidden on the English screen as there */
+.u-modal-dialog.u-modal-md.dict-win {
+  width: min(640px, 100%);
+}
+
+html[lang="en"] .dict-win .u-modal-subtitle {
+  display: none;
+}
+
+.dict-win-body {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
 /* Public Edition Auto-Adaptation */
 body.edition-public .col-v,
 body.edition-public .cell-v,
