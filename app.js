@@ -4085,7 +4085,7 @@
       html +=
         '<button type="button" class="section-tab" role="tab" data-section="' + esc(sec.id) + '"' +
         ' aria-selected="' + active + '">' +
-          '<span class="section-tab-label">' + esc(sec.label) + '</span>' +
+          '<span class="section-tab-label" data-label="' + esc(sec.label) + '">' + esc(sec.label) + '</span>' +
         '</button>';
     }
     els.sectionTabs.innerHTML = html;
