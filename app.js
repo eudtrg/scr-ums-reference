@@ -241,7 +241,7 @@
       off: 0xD4, end: 0xD8, sizeLabel: '4B (+0xD4~+0xD7)',
       rowIds: ['cunit-d4', 'cunit-d5'],
       cols: {
-        building: '사일로: Ready (1B, +0xD4) — 핵 준비 완료 여부',
+        building: '사일로: Ready (4B, +0xD4) — 핵 준비 완료 여부',
         worker:   'Previous Harvest Unit (CUnit*) — 이전 채취 일꾼 포인터',
         resource: 'Next Gatherer (CUnit*) — 다음 채취 일꾼 포인터',
         carrier:  '',
