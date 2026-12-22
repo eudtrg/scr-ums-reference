@@ -383,8 +383,7 @@ kbd {
 
 /* Width helpers the markup carries: shown from the width in their name */
 .mobile-icon-only,
-.mobile-only,
-.mobile-ver-inline {
+.mobile-only {
   display: none;
 }
 
@@ -757,7 +756,8 @@ body.edition-public .legend-full-only {
 }
 
 .toggle-check input,
-.dl-pick-row input {
+.dl-pick-row input,
+.dat-pick-row input {
   margin: 0;
   accent-color: var(--accent);
 }
@@ -833,7 +833,6 @@ body.edition-public .legend-full-only {
 .probe-badge,
 .modal-euddb-tag,
 .edition-badge,
-.engine-badge,
 .active-chip {
   display: inline-flex;
   align-items: center;
@@ -951,15 +950,6 @@ body.edition-public .legend-full-only {
 .addr-table .ptr-pill.ptr-dyn { color: var(--badge-l-local-fg); }
 
 /* Header marks */
-.engine-badge {
-  background: var(--surface-subtle);
-  color: var(--text-secondary);
-  font-family: var(--font-mono);
-  font-weight: var(--fw-mono);
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
 .edition-badge { background: var(--accent-soft); color: var(--accent); }
 
 /* Count bubble on the filter button */
@@ -2469,7 +2459,99 @@ html[lang="en"] .section-pane[data-section="triggers"] .trg-split.has-detail .tr
   text-overflow: clip;
 }
 
-/* DAT and Iscript script lists: number columns stay beside the names on a wide list.
+/* DAT: number | name | the chosen columns. The widths come from the text itself (app.js datFit) */
+.sec-table.dat-grid th {
+  padding: 0;
+}
+
+/* The sort mark hangs in the cell's padding, so the header keeps its line with the values */
+.dat-grid .sort-btn {
+  gap: 0;
+}
+
+.dat-grid .sort-ind {
+  width: 0;
+  text-indent: 1px;
+}
+
+.dat-grid th:first-child .sort-btn {
+  padding-left: var(--gutter);
+}
+
+.dat-grid th.dat-num .sort-btn {
+  justify-content: flex-end;
+}
+
+.dat-grid td.dat-num,
+.dat-grid td.dat-txt {
+  color: var(--text-secondary);
+}
+
+.dat-grid td.dat-num {
+  font-family: var(--font-sans);
+  font-weight: var(--fw-regular);
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+
+.dat-grid .dat-ln {
+  line-height: 1;
+}
+
+.dat-lbl {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+html:not([lang="en"]) .dat-lbl:has(.dat-ko) .dat-en {
+  display: none;
+}
+
+/* More columns than the list is wide: the list is its own scroll box, the number and the name stay at its left */
+@media (min-width: 721px) {
+  .trg-main.is-wide {
+    height: calc(100vh - var(--topbar-h) - var(--section-bar-h) - var(--xsec-back-h, 0px));
+    height: calc(100dvh - var(--topbar-h) - var(--section-bar-h) - var(--xsec-back-h, 0px));
+    overflow: auto;
+    overscroll-behavior: contain;
+  }
+
+  .is-wide .dat-grid th {
+    top: 0;
+  }
+
+  .is-wide .dat-grid tbody tr {
+    scroll-margin-top: calc(var(--head-h) + 16px);
+  }
+
+  .is-wide .dat-fill {
+    display: none;
+  }
+
+  .is-wide tbody tr {
+    background: var(--surface);
+  }
+
+  .is-wide td:nth-child(-n+2) {
+    position: sticky;
+    left: 0;
+    z-index: 14;
+    background: inherit;
+  }
+
+  .is-wide .dat-grid th:nth-child(-n+2) {
+    left: 0;
+    z-index: 16;
+  }
+
+  .is-wide .dat-grid th:nth-child(2),
+  .is-wide td:nth-child(2) {
+    left: 60px;
+    border-right: 1px solid var(--border);
+  }
+}
+
+/* Iscript script lists: number columns stay beside the names on a wide list.
    100cqw is the list's own width (.trg-main is the container), so this holds beside an open panel as well */
 .dat-table th.dat-num {
   width: 80px;
@@ -2577,7 +2659,8 @@ html[lang="en"] .trg-table td.trg-ko {
   display: table-cell !important;
 }
 
-html[lang="en"] .chk-aside .trg-ko {
+html[lang="en"] .chk-aside .trg-ko,
+html[lang="en"] .item-win[data-tr-sec="chk"] .trg-ko {
   display: block !important;
 }
 
@@ -3547,8 +3630,7 @@ body.detail-resizing {
 }
 
 /* Text rows in a box */
-.trg-p,
-.dat-hard-head {
+.trg-p {
   margin: 0;
   padding: 9px 12px;
   font-size: var(--fs-md);
@@ -3569,10 +3651,53 @@ body.detail-resizing {
   background: var(--badge-cond-bg);
 }
 
-.dat-hard-head {
-  border-bottom: 1px solid var(--border);
+/* 하드 코딩 window: a kind's name at the left, its notes beside it */
+.hard-kind {
+  display: grid;
+  grid-template-columns: 64px minmax(0, 1fr);
+  gap: 8px 16px;
+  padding: 16px 0;
+  border-top: 1px solid var(--border);
+}
+
+.hard-kind:first-child {
+  padding-top: 0;
+  border-top: 0;
+}
+
+.hard-name {
+  position: sticky;
+  top: 0;
+  align-self: start;
+  font-size: var(--fs-sm);
   font-weight: var(--fw-strong);
-  line-height: var(--lh-normal);
+  line-height: 20px;
+  color: var(--text-muted);
+}
+
+.hard-notes {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.hard-title,
+.hard-text {
+  margin: 0;
+  font-size: var(--fs-md);
+  overflow-wrap: anywhere;
+}
+
+.hard-title {
+  font-weight: var(--fw-strong);
+  line-height: 20px;
+  color: var(--text);
+}
+
+.hard-text {
+  margin-top: 2px;
+  line-height: var(--lh-relaxed);
+  color: var(--text-secondary);
 }
 
 .trg-link {
@@ -3665,8 +3790,8 @@ body.detail-resizing {
   transition: background var(--ease);
 }
 
-.trg-vlink .isc-row-go {
-  margin-left: auto;
+.trg-vlink .trg-vname {
+  color: var(--accent);
 }
 
 @media (hover: hover) {
@@ -3872,6 +3997,10 @@ html[lang="en"] .dat-dtable:not(.chk-dtable) td.trg-arg-slot.mono {
   flex: 1 1 auto;
   min-width: 0;
   overflow-wrap: anywhere;
+}
+
+.isc-row:not(.gs-row) .isc-row-name {
+  color: var(--accent);
 }
 
 .isc-row-meta {
@@ -5363,6 +5492,60 @@ span.isc-op {
   font-size: var(--fs-sm);
 }
 
+/* 컬럼 window: the table's columns by group, side by side */
+.dat-pick {
+  columns: 3 220px;
+  column-gap: 24px;
+}
+
+.dat-pick-group {
+  padding-bottom: 8px;
+  break-inside: avoid;
+}
+
+.dat-pick-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 24px;
+  font-size: var(--fs-md);
+  cursor: pointer;
+}
+
+.dat-pick-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.dat-pick-head .dat-pick-row {
+  font-size: var(--fs-sm);
+  font-weight: var(--fw-strong);
+  color: var(--text-muted);
+}
+
+.dat-pick-only {
+  font-size: var(--fs-sm);
+}
+
+/* With a mouse it shows on the group it would act on */
+@media (hover: hover) {
+  .dat-pick-only:not(:focus-visible) {
+    opacity: 0;
+  }
+
+  .dat-pick-group:hover .dat-pick-only {
+    opacity: 1;
+  }
+}
+
+.dat-pick .dat-ko {
+  margin-left: 6px;
+  font-size: var(--fs-xs);
+  color: var(--text-muted);
+}
+
 /* 받을 파일 window: rows with a check box, the language choice, the count line in the foot */
 .dl-modal .u-modal-footer {
   justify-content: space-between;
@@ -5736,10 +5919,8 @@ span.isc-op {
   }
 
   .topbar {
-    flex-wrap: wrap;
-    align-content: flex-start;
-    gap: 6px;
-    row-gap: 0;
+    align-items: flex-start;
+    gap: 4px;
     height: var(--topbar-h);
     padding: 0 4px 0 var(--gutter);
   }
@@ -5757,16 +5938,8 @@ span.isc-op {
     gap: 0;
   }
 
-  .topbar .engine-badge,
   .topbar-btn-text {
     display: none;
-  }
-
-  .mobile-ver-inline {
-    display: inline;
-    font-size: var(--fs-sm);
-    color: var(--text-muted);
-    white-space: nowrap;
   }
 
   .mobile-icon-only {
@@ -6259,6 +6432,34 @@ span.isc-op {
     font-size: var(--fs-md);
     line-height: var(--lh-tight);
     color: var(--text-muted);
+  }
+
+  /* DAT: the chosen columns under the name */
+  .dat-line {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0 12px;
+    margin-top: 2px;
+    font-size: var(--fs-sm);
+    line-height: var(--lh-normal);
+    color: var(--text-muted);
+  }
+
+  .dat-line b {
+    font-weight: var(--fw-regular);
+    color: var(--text-secondary);
+  }
+
+  .dat-pick-row {
+    min-height: 40px;
+  }
+
+  .hard-kind {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .hard-name {
+    position: static;
   }
 
   .trg-item .trg-args {

@@ -384,7 +384,8 @@
     commonModalOnClose: null,
     commonModalOnBack: null,
     btnModal: null,        // button modal: { stack: [screen], tab: 'sets' | 'fns', query, fnUse, listScroll }
-    dwin: null,            // dictionary window: { line: [{ key, title, show }], onClose } while it is open (v3.29)
+    dwin: null,            // the window's line: { line: [{ key, title, y, show }] } while a window is open (v3.29)
+    winMore: null,         // the item window shown: draws its long list in full
 
     sortKey: 'addr',
     sortDir: 'asc',
@@ -413,8 +414,9 @@
     trgLayoutRows: [],     // record fields of both kinds (the 구조 view)
     trgValues: {},         // value tables by kind (triggers.values): { label, items: [[v, name] | [lo, hi, name]] }
     // DAT: chosen table, detail stack ([{ t, i }], first = the list's selected row), rendered list state
-    dat: { table: 'units', stack: [], list: [], shown: 0, compact: false },
-    datTables: new Map(),  // table id -> dat table (names, cols, groups, summary)
+    // (base = the filtered items, list = the same in the order shown); chosen columns by table ({ id: [name] }), the header sort
+    dat: { table: 'units', stack: [], base: [], list: [], shown: 0, compact: false, cols: null, sort: null },
+    datTables: new Map(),  // table id -> dat table (names, cols, groups)
     datLists: {},          // value-name lists by file (icons, drawing functions, remappings)
     // TBL: selected string number (0 = none; PC panel / phone sheet), rendered list state
     tbl: { sel: 0, list: [], shown: 0, compact: false },
@@ -475,7 +477,7 @@
     '주소 {n}', '조건 {n}', '액션 {n}', '조건 {a} · 액션 {b}', '표 {n}', '구역 {n}', '문자열 {n}', '스크립트 {n}', '스크립트 {a} · 명령 {b}',
     'JSON {n}개 · {s}', '명령 {n}', '인자 {n}', '쓰는 스크립트 {n}', '더 보기 (+{n}건)', '{n}건 더', '연관 주소 ({n})', '공용체 · 별칭 ({n})',
     '셋 #{n} · 버튼[{b}]', '{s} 외', '유닛 {n}', '복사됨: {s}', 'stat_txt {n}', 'Fastest {n}초', '인구 {n}', '{n}칸', '{n} px/프레임',
-    'Dict ›'
+    'Dict', '{s}에서 열기 ›', '하드 코딩 {n}'
   ];
   var I18N = { lang: 'ko', en: null, loading: false, maps: {}, re: {}, busy: false };
   var TR_SECTIONS = ['quirks', 'orders', 'buttons', 'tags', 'topics', 'dict', 'triggers', 'dat', 'chk', 'tbl', 'iscript', 'ai', 'download'];
@@ -707,6 +709,7 @@
       halves[i].classList.toggle('on', on);
     }
     b.setAttribute('aria-pressed', I18N.lang === 'en' ? 'true' : 'false');
+    datFit();  // the headers are the other language's now
   }
 
   // First visit: the browser's first language decides (ko... = Korean, else English); a choice made with the button stays
@@ -911,7 +914,7 @@
   }
 
 
-  /* v3.18 topics (topic_text.txt in dict.json triggers.topics): a 'title ›' link on each detail the topic is at (Triggers
+  /* v3.18 topics (topic_text.txt in dict.json triggers.topics): a title link on each detail the topic is at (Triggers
      condition / action detail: bottom of the argument card; dictionary row / CHK section: next to the player color link),
      a common modal with the lines, an optional table and the tips; closing returns to the same place. */
   /* v3.25 the key table window (key_text.txt; the dictionary row 0x596A18): its notes, one filter over the key names and
@@ -974,7 +977,7 @@
     var hit = topicList().filter(function (t) { return t.at.indexOf(where) !== -1; });
     if (!hit.length) return '';
     return '<div class="topic-links" data-tr-sec="topics">' + hit.map(function (t) {
-      return '<button type="button" class="trg-val-link topic-link" data-open-topic="' + esc(t.id) + '">' + esc(t.title) + '<span class="topic-arrow"> ›</span></button>';
+      return '<button type="button" class="trg-val-link topic-link" data-open-topic="' + esc(t.id) + '">' + esc(t.title) + '</button>';
     }).join('') + '</div>';
   }
 
@@ -996,20 +999,7 @@
     if (t.tips && t.tips.length) {
       body += '<div class="trg-card topic-tips">' + t.tips.map(function (l) { return '<p class="trg-p">' + topicText(l) + '</p>'; }).join('') + '</div>';
     }
-    var back = '';
-    var onBack = null;
-    // (inside the dictionary window the back line is the window's, not the Triggers value sheet's)
-    var valOp = !state.dwin && opener && els.commonModal.contains(opener) && state.trg.view >= 0 && state.trg.sel
-      ? state.trgOps.get(state.trg.sel) : null;
-    var valArg = valOp && valOp.args[state.trg.view] ? state.trg.view : -1;
-    if (valArg >= 0) {
-      back = tr(valOp.args[valArg].name, null, 'triggers');
-      onBack = function () { trgOpenValues(valOp, valArg, null); };
-    }
-    openModal({
-      title: t.title, body: body, size: 'md', opener: opener, back: back, onBack: onBack,
-      onClose: valArg >= 0 ? function () { state.trg.view = -1; } : null
-    });
+    openModal({ title: t.title, body: body, size: 'md', opener: opener });
     els.commonModalDialog.classList.add('topic-modal');
     els.commonModalDialog.setAttribute('data-tr-sec', 'topics');  // the window's text from en/topics.txt first
   }
@@ -1184,7 +1174,7 @@
         var rows = list.slice(0, GS_TOP).map(function (x) {
           shown.push(x);
           return '<button type="button" class="isc-row gs-row" data-gs-i="' + (shown.length - 1) + '"><span class="isc-row-name gs-main">' + gsLabel(x) +
-            '</span><span class="isc-row-go">›</span></button>';
+            '</span>' + (x.go && x.go.topic ? '' : '<span class="isc-row-go">›</span>') + '</button>';
         }).join('');
         var more = list.length - GS_TOP;
         html += '<section class="gs-group" data-tr-sec="' + s + '"><div class="detail-sec-title">' + esc(getSection(s).label) + '</div>' +
@@ -1330,7 +1320,7 @@
       return;
     }
     if (x.go.topic) {
-      openTopicModal(x.go.topic, null);
+      dwinGo('topic:' + x.go.topic, function () { openTopicModal(x.go.topic, null); });
       return;
     }
     xsecGo(x.go, el);
@@ -1369,10 +1359,10 @@
   }
 
   // The column's dictionary row in a DAT item detail (at the end of the address line): v3.29 opens the dictionary window.
-  // The text has no Korean, so the English screen changes it as an element template (Dictionary ›)
+  // The text has no Korean, so the English screen changes it as an element template (Dictionary)
   function datDictLink(t, col) {
     var id = datColLinks().toRow.get(t.id + ':' + col.name);
-    return id ? '<button type="button" class="trg-val-link dat-dict-link" data-open-dict="' + esc(id) + '" data-tr-tpl="Dict ›">Dict ›</button>' : '';
+    return id ? '<button type="button" class="trg-val-link dat-dict-link" data-open-dict="' + esc(id) + '" data-tr-tpl="Dict">Dict</button>' : '';
   }
 
   function datFocusCol(name) {
@@ -1383,7 +1373,7 @@
     cell.parentElement.scrollIntoView({ block: 'nearest' });
   }
 
-  /* v3.26.1 DAT column values window: opened from a DAT dictionary row's 'DAT에서 보기 ›' button */
+  /* v3.26.1 DAT column values window: opened from a DAT dictionary row's 'DAT에서 보기' button, a CHK field that is a DAT column */
   function datColCanModal(t, col) {
     return Boolean(t && col && Array.isArray(col.values) && col.width > 0 && col.values.length === col.last - col.first + 1);
   }
@@ -1504,7 +1494,7 @@
       subtitleHtml: ko ? '<span class="dat-ko">' + esc(ko) + '</span>' : '',
       toolbar: '<input type="search" class="u-modal-search dat-col-filter" placeholder="번호 · 이름 · 값 검색" aria-label="' + esc(title) + '" autocomplete="off" spellcheck="false">',
       body: renderBody(''),
-      footer: '<button type="button" class="trg-val-link dat-col-open-sec" data-goto-dat="' + esc(t.id + ':' + col.name) + '">DAT 섹션에서 열기 ›</button>',
+      footer: winFoot('dat', 'data-goto-dat="' + esc(t.id + ':' + col.name) + '"'),
       size: 'md',
       opener: opener
     });
@@ -1518,20 +1508,124 @@
     }
   }
 
-  /* v3.29 dictionary window: a DAT item's 'Dict ›' opens that dictionary row in the common modal; the section and the
-     DAT item stay. What is opened inside it (another row, the DAT values, a topic, a table ...) is the next step of the
-     same modal ('‹ <the screen before>', one browser back each). state.dwin = { line: [{ key, title, show }], onClose }
-     holds the screens from the first to the one shown; on a phone the first is the DAT item sheet the link sits in
-     (host). A screen already in the line is returned to instead of added; closing the modal ends the line. */
+  /* v3.34 where a link opens. An item of the open tab is the next step of its detail panel; an item of another tab opens in
+     the common window over the screen; inside a window either one is the window's next step. Only a link that ends in '›'
+     leaves the screen: a window's foot, a link to a whole table or view. An item link carries its item in one attribute per
+     tab (ITEM_LINK); linkItem reads it as the entry xsecGo takes. */
+  var ITEM_LINK = '[data-trg-row], [data-dat-go], [data-tbl-go], [data-isc-go], [data-ai-go]';
+
+  function linkItem(el) {
+    var go = el.getAttribute('data-trg-row');
+    if (go) return { sec: 'dict', row: go };
+    go = el.getAttribute('data-dat-go');
+    if (go) return { sec: 'dat', dat: [datParseGo(go)] };
+    go = el.getAttribute('data-tbl-go');
+    if (go) return { sec: 'tbl', tbl: parseInt(go, 10) };
+    go = el.getAttribute('data-isc-go');
+    if (go) return iscGoItem(go.split(':'));
+    return aiGoItem(el.getAttribute('data-ai-go').split(':'));
+  }
+
+  function openLink(el) {
+    var x = linkItem(el);
+    if (els.commonModal.contains(el) || x.sec !== state.section) openItemModal(x, el);
+    else panelStep(x.sec, x.sec === 'dat' ? x.dat[0] : x.sec === 'iscript' ? x.isc[x.isc.length - 1] : x.ai[x.ai.length - 1]);
+  }
+
+  // One step in a detail panel: into a linked item, or (no entry: '‹') back to the one before, as it was left
+  function panelStep(secId, entry) {
+    var st = secId === 'dat' ? state.dat : secId === 'iscript' ? state.isc : state.ai;
+    var pane = state.sectionPanes[secId].body;
+    if (entry) {
+      var top = st.stack[st.stack.length - 1];
+      top.y = pane.querySelector('.trg-aside-body').scrollTop;
+      top.more = st.more;
+      st.stack.push(entry);
+    } else {
+      st.stack.pop();
+    }
+    var now = st.stack[st.stack.length - 1];
+    st.more = Boolean(now.more);
+    panelDraw(secId, now.y || 0);
+  }
+
+  // The panel drawn again, read to y
+  function panelDraw(secId, y) {
+    secRefreshPanel(secId);
+    state.sectionPanes[secId].body.querySelector('.trg-aside-body').scrollTop = y;
+  }
+
+  // An item as its tab's detail panel shows it: its key in the window's line, where it is from, title, the lines under it, body
+  function itemView(x) {
+    if (x.sec === 'triggers') {
+      var op = state.trgOps.get(x.sel);
+      return op && { key: op._key, from: 'Triggers', title: op.name, sub: trgHeadSub(op), body: function () { return trgDetailBody(op); } };
+    }
+    if (x.sec === 'dat') {
+      var d = x.dat[0];
+      var t = state.datTables.get(d.t);
+      return { key: 'dat:' + d.t + ':' + d.i, from: d.t, title: datItemName(t, d.i), sub: datHeadTag(d), body: function () { return datDetailBody(t, d.i); } };
+    }
+    if (x.sec === 'chk') {
+      var s = chkSection(x.chk);
+      return s && { key: 'chk:' + s.id, from: 'CHK', title: s.id, sub: chkHeadSub(s), body: function () { return chkDetailBody(s); } };
+    }
+    if (x.sec === 'tbl') {
+      var it = tblItem(x.tbl);
+      return it && { key: 'tbl:' + it.n, from: 'stat_txt', title: it.enD, sub: '<div class="trg-tag mono">stat_txt ' + it.n + ' · ' + esc(it.key) + '</div>',
+        body: function () { return tblDetailBody(it); } };
+    }
+    var isc = x.sec === 'iscript';
+    var e = isc ? x.isc[x.isc.length - 1] : x.ai[x.ai.length - 1];
+    return { key: x.sec + ':' + JSON.stringify(e), from: getSection(x.sec).label,
+      title: isc ? iscScreenName(e) : aiScreenName(e), sub: isc ? iscHeadSub(e) : aiHeadSub(e),
+      body: function (more) { return isc ? iscBody(e, more) : aiBody(e, more); } };
+  }
+
+  // The foot of a window that shows something of a tab: the link that leaves the screen for it
+  function winFoot(secId, attr) {
+    return '<button type="button" class="trg-val-link dat-col-open-sec" ' + attr + '>' + esc(getSection(secId).label) + '에서 열기 ›</button>';
+  }
+
+  // A link to a whole table or view of another tab (x as xsecGo takes it); its label ends in '›'
+  function xsecLink(x, cls, label) {
+    return '<button type="button" class="' + cls + '" data-xsec-go="' + esc(JSON.stringify(x)) + '">' + esc(label) + '</button>';
+  }
+
+  function openItemModal(x, opener) {
+    if (x.sec === 'dict') {
+      openDictModal(x.row, opener);
+      return;
+    }
+    var v = itemView(x);
+    if (!v) return;
+    var more = false;  // 더 보기 pressed on this screen
+    dwinGo(v.key, function () {
+      openModal({
+        title: v.title, subtitleHtml: v.sub, body: '<div class="dict-win-body">' + v.body(more) + '</div>',
+        footer: winFoot(x.sec, 'data-xsec-go="' + esc(JSON.stringify(x)) + '"'), size: 'md', opener: opener, from: v.from
+      });
+      els.commonModalDialog.classList.add('item-win');
+      els.commonModalDialog.setAttribute('data-tr-sec', x.sec);  // the item's text from its tab's own tables
+      state.winMore = function () {
+        more = true;
+        els.commonModalBody.innerHTML = '<div class="dict-win-body">' + v.body(more) + '</div>';
+      };
+    });
+  }
+
+  /* v3.29 the window's line: what is opened inside a window (another item, a topic, a table ...) is the next step of the same
+     window ('‹ <the screen before>', one browser back each). state.dwin = { line: [{ key, title, y, show }] } holds the
+     screens from the first to the one shown. A screen already in the line is returned to instead of added; closing the
+     window ends the line. */
   function openDictModal(rowId, opener) {
     var row = state.rowById.get(rowId);
-    if (!state.dwin) state.dwin = { line: [], onClose: null };
     dwinGo('row:' + rowId, function () {
       openModal({
         title: detailTitle(row),
         subtitleHtml: row._secondary ? '<span class="dat-ko">' + esc(row._secondary) + '</span>' : '',
         body: '<div class="dict-win-body">' + detailContentHtml(row, true) + '</div>',
-        footer: '<button type="button" class="trg-val-link dat-col-open-sec" data-goto-dict="' + esc(row.id) + '">EUD Dictionary에서 열기 ›</button>',
+        footer: winFoot('dict', 'data-goto-dict="' + esc(row.id) + '"'),
         size: 'md',
         opener: opener
       });
@@ -1540,13 +1634,9 @@
     });
   }
 
-  // A screen opened inside the dictionary window: the step it already has, or the next step (openModal adds it to the line)
+  // A screen of the window: the step it already has, or the next step (openModal adds it to the line)
   function dwinGo(key, show) {
-    var w = state.dwin;
-    if (!w) {
-      show();
-      return;
-    }
+    var w = state.dwin || (state.dwin = { line: [] });
     for (var i = 0; i < w.line.length; i++) {
       if (w.line[i].key === key) {
         if (i < w.line.length - 1) history.go(i + 1 - w.line.length);
@@ -1558,17 +1648,17 @@
     w.next = null;
   }
 
-  // One step back in the dictionary window: the screen before (on a phone the DAT item sheet at the start of the line)
+  // One step back in the window: the screen before, where it was left
   function dwinBack() {
     var w = state.dwin;
     if (state.commonModalOnClose) state.commonModalOnClose();  // what the screen left would do on closing
     w.line.pop();
     var prev = w.line[w.line.length - 1];
-    if (prev.host) state.dwin = null;
     prev.show();
+    els.commonModalBody.scrollTop = prev.y || 0;
   }
 
-  // Leave the dictionary window for a section: the modal closes with all its steps first (through history when it has entries)
+  // Leave the window for a section: the modal closes with all its steps first (through history when it has entries)
   function dwinLeave(go) {
     closeCommonModal();
     if (els.commonModal.hidden) go();
@@ -1627,6 +1717,19 @@
         var p = toDat.getAttribute('data-goto-dat').split(':');
         if (state.dwin) dwinLeave(function () { datGotoCol(p[0], p[1], null); });
         else datGotoCol(p[0], p[1], toDat);
+        return;
+      }
+      // a window's foot, a whole table or view: leaves the screen
+      var toSec = e.target.closest('[data-xsec-go]');
+      if (toSec) {
+        var x = JSON.parse(toSec.getAttribute('data-xsec-go'));
+        if (state.dwin) dwinLeave(function () { xsecGo(x, null); });
+        else xsecGo(x, toSec);
+        return;
+      }
+      var hard = e.target.closest('[data-dat-hard]');
+      if (hard) {
+        openHardcodedModal(hard.getAttribute('data-dat-hard').split(':'), hard);
         return;
       }
       // the dictionary window's foot: that row in the EUD Dictionary section
@@ -1979,7 +2082,7 @@
   }
 
   function syncScrollTopBtn() {
-    var show = !state.scrollLocked && window.scrollY > 800;
+    var show = !state.scrollLocked && (datBox() ? datBox().scrollTop : window.scrollY) > 800;
     if (els.scrollTopBtn) els.scrollTopBtn.hidden = !show;
     if (els.mobileScrollTopBtn) els.mobileScrollTopBtn.hidden = !show;
     var panes = state.sectionPanes || {};
@@ -2098,14 +2201,12 @@
     } else if (type === 'common') {
       if (els.commonModal) els.commonModal.hidden = true;
       state.modalSteps = [];
-      var dwin = state.dwin;
       state.dwin = null;
       if (typeof state.commonModalOnClose === 'function') {
         var cb = state.commonModalOnClose;
         state.commonModalOnClose = null;
         try { cb(); } catch (e) {}
       }
-      if (dwin && dwin.onClose) dwin.onClose();  // v3.29: the DAT item sheet the dictionary window was opened in
     } else if (type === 'scope') {
       if (els.scopeSheet) els.scopeSheet.hidden = true;
     } else if (type === 'section') {
@@ -4259,6 +4360,14 @@
                 '<button type="button" class="search-clear input-clear-btn" data-section-clear="' + esc(sec.id) + '" aria-label="검색어 지우기" hidden>&times;</button>' +
                 '<kbd class="search-kbd" aria-hidden="true">/</kbd>' +
               '</div>' +
+              (sec.id === 'dat'
+                ? '<button type="button" class="compact-btn filter-open-btn" data-dat-cols aria-label="컬럼 고르기" aria-haspopup="dialog" aria-controls="common-modal">' +
+                    '<svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">' +
+                      '<path d="M2.5 3h11v10h-11zM6.2 3v10M9.8 3v10" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/>' +
+                    '</svg>' +
+                    '<span class="filter-btn-label">컬럼</span><span class="filter-badge" hidden></span>' +
+                  '</button>'
+                : '') +
               '<span class="context-title section-bar-title" hidden></span>'
             : '') +
           '<span class="result-count section-count"></span>' +
@@ -4299,6 +4408,7 @@
         filterClear: pane.querySelector('[data-section-clear]'),
         barTitle: pane.querySelector('.section-bar-title'),
         count: pane.querySelector('.section-count'),
+        cols: pane.querySelector('[data-dat-cols]'),
         topBtn: pane.querySelector('[data-scroll-top]'),
         body: pane.querySelector('.section-body'),
         more: pane.querySelector('.section-more'),
@@ -4386,7 +4496,7 @@
       if (options.replaceHash) replaceUrlHash(nextHash);
       else setUrlHash(nextHash);
     }
-    if (changed && !state.scrollLocked) window.scrollTo(0, 0);
+    if (changed && !state.scrollLocked) pageToTop();
     syncLayoutClasses();
     updateStickyOffsets();
   }
@@ -5095,7 +5205,7 @@
     state.sectionFocus[secId] = '';
     var sec = getSection(secId);
     if (sec && state.section === secId) renderSection(sec);
-    if (!state.scrollLocked) window.scrollTo(0, 0);
+    if (!state.scrollLocked) pageToTop();
     if (options.updateHash !== false) {
       var h = secNavHash(secId);
       if (options.replaceHash) replaceUrlHash(h);
@@ -5632,9 +5742,9 @@
       if (!ok) continue;
       if (arg.list === 'aiScript' && state.aiByCode[num]) {
         rows +=
-          '<button type="button" class="trg-vrow trg-vlink" data-trg-ai="' + esc(num) + '">' +
+          '<button type="button" class="trg-vrow trg-vlink" data-ai-go="script:' + state.aiByCode[num].idx + '">' +
             '<span class="trg-vno mono">' + esc(num) + '</span>' +
-            '<span class="trg-vname">' + esc(name) + '</span><span class="isc-row-go">›</span>' +
+            '<span class="trg-vname">' + esc(name) + '</span>' +
           '</button>';
         continue;
       }
@@ -5656,8 +5766,8 @@
         var a = op.args[i];
         var vt = trgValueTable(a);
         var val = vt
-          ? '<button type="button" class="trg-val-link" data-trg-arg="' + i + '">' +
-              esc(vt.label) + ' <span class="mono">' + trgValueCount(a) + '</span> ›' +
+          ? '<button type="button" class="trg-val-link" data-trg-arg="' + esc(op._key + ':' + i) + '">' +
+              esc(vt.label) + ' <span class="mono">' + trgValueCount(a) + '</span>' +
             '</button>'
           : esc(a.value);
         trs +=
@@ -5692,7 +5802,7 @@
             (op.eud.mask ? '<p class="trg-p">' + trgTicks(op.eud.mask) + '</p>' : '') +
             (row
               ? '<button type="button" class="trg-p trg-link" data-trg-row="' + esc(row.id) + '">' +
-                  '<span class="mono">' + esc(row._hex) + '</span> ' + esc(row.n) + ' ›' +
+                  '<span class="mono">' + esc(row._hex) + '</span> ' + esc(row.n) +
                 '</button>'
               : '') +
           '</div>' +
@@ -5853,8 +5963,7 @@
     if (state.trg.mode === 'topics') {  // v3.23: one line per topic title; a line opens its window
       if (!list.length) return '<div class="empty-state">일치 없음</div>';
       return '<div class="trg-card trg-topic-list" data-tr-sec="topics">' + list.map(function (tp) {
-        return '<button type="button" class="isc-row" data-open-topic="' + esc(tp.id) + '"><span class="isc-row-name">' + esc(tp.title) +
-          '</span><span class="isc-row-go">›</span></button>';
+        return '<button type="button" class="isc-row" data-open-topic="' + esc(tp.id) + '"><span class="isc-row-name">' + esc(tp.title) + '</span></button>';
       }).join('') + '</div>';
     }
     var cards = '';
@@ -5931,42 +6040,50 @@
     if (body) body.scrollTop = 0;
   }
 
-  // Mobile: value list opens as a bottom sheet over the full-screen detail
+  // An argument's value list: a step of the PC panel; on a phone, and inside a window, a window screen
+  function trgOpenArg(el) {
+    var m = /^(.+):(\d+)$/.exec(el.getAttribute('data-trg-arg'));
+    var op = state.trgOps.get(m[1]);
+    var argIdx = parseInt(m[2], 10);
+    if (trgIsCompact() || els.commonModal.contains(el)) {
+      trgOpenValues(op, argIdx, el);
+      return;
+    }
+    state.trg.view = argIdx;
+    state.trg.vq = '';
+    trgRefreshPanel();
+  }
+
   function trgOpenValues(op, argIdx, opener) {
     var arg = op.args[argIdx];
-    if (!trgValueTable(arg)) return;
-    state.trg.view = argIdx;
     var withFilter = trgValuesFilterNeeded(arg);
-    openModal({
-      title: arg.name,
-      subtitleHtml: trgValuesHeadSub(arg) + topicLinks('list:' + arg.list),
-      toolbar: withFilter
-        ? '<input type="search" class="u-modal-search" id="u-trg-vfilter" placeholder="검색" aria-label="검색" autocomplete="off" spellcheck="false">'
-        : '',
-      body: trgValuesList(arg, ''),
-      size: 'md',
-      tall: true,
-      opener: opener,
-      onClose: function () { state.trg.view = -1; },
-      onMount: function (tb, bd) {
-        var inp = tb.querySelector('#u-trg-vfilter');
-        if (!inp) return;
-        inp.addEventListener('input', function () {
-          bd.innerHTML = trgValuesList(arg, inp.value);
-          bd.scrollTop = 0;
-        });
-      }
+    var q = '';  // kept for coming back to the list
+    dwinGo('values:' + op._key + ':' + argIdx, function () {
+      openModal({
+        title: arg.name,
+        subtitleHtml: trgValuesHeadSub(arg) + topicLinks('list:' + arg.list),
+        toolbar: withFilter
+          ? '<input type="search" class="u-modal-search" id="u-trg-vfilter" placeholder="검색" aria-label="검색" autocomplete="off" spellcheck="false" value="' + esc(q) + '">'
+          : '',
+        body: trgValuesList(arg, q),
+        size: 'md',
+        tall: true,
+        opener: opener,
+        onMount: function (tb, bd) {
+          var inp = tb.querySelector('#u-trg-vfilter');
+          if (!inp) return;
+          inp.addEventListener('input', function () {
+            q = inp.value;
+            bd.innerHTML = trgValuesList(arg, q);
+            bd.scrollTop = 0;
+          });
+        }
+      });
     });
   }
 
-  // AI script value row: that script in AI Script (browser back returns to the value list)
-  function trgOpenAi(el) {
-    var sc = state.aiByCode[el.getAttribute('data-trg-ai')];
-    if (sc) xsecGo({ sec: 'ai', mode: 'scripts', ai: [{ k: 'script', i: sc.idx }] }, el);
-  }
-
-  // EUD line link: the dictionary row detail. Opened from the mobile sheet, the sheet's history entry
-  // becomes the detail's, so one back returns to Triggers either way.
+  // The dictionary section on a row (a window's foot, a search result). From the search window, the window's history entry
+  // becomes the detail's, so one back returns to the screen before either way.
   function trgOpenDictRow(rowId, opener) {
     if (!state.rowById.has(rowId)) return;
     var fromSec = state.section;
@@ -6004,27 +6121,9 @@
       trgRefreshPanel();
       return true;
     }
-    var trgAi = e.target.closest('[data-trg-ai]');
-    if (trgAi) {
-      trgOpenAi(trgAi);
-      return true;
-    }
     var argBtn = e.target.closest('[data-trg-arg]');
     if (argBtn) {
-      var argIdx = parseInt(argBtn.getAttribute('data-trg-arg'), 10);
-      if (trgIsCompact()) {
-        var curOp = state.trgOps.get(state.trg.sel);
-        if (curOp) trgOpenValues(curOp, argIdx, argBtn);
-      } else {
-        state.trg.view = argIdx;
-        state.trg.vq = '';
-        trgRefreshPanel();
-      }
-      return true;
-    }
-    var rowLink = e.target.closest('[data-trg-row]');
-    if (rowLink) {
-      trgOpenDictRow(rowLink.getAttribute('data-trg-row'), rowLink);
+      trgOpenArg(argBtn);
       return true;
     }
     var opEl = e.target.closest('[data-trg-op]');
@@ -6048,7 +6147,6 @@
       var t = tables[ti];
       t._col = {};
       for (var c = 0; c < t.cols.length; c++) t._col[t.cols[c].name] = t.cols[c];
-      t._summaryCols = (t.summary || []).map(function (s) { return [t._col[s[0]], s[1]]; });
       t._items = [];
       for (var i = 0; i < t.rows; i++) {
         t._items.push({ i: i, name: t.names[i], _hay: t.names[i].toLowerCase() });
@@ -6149,7 +6247,7 @@
       var nm = datItemName(to, v);
       if (to && v >= 0 && v < to.rows) {
         return '<button type="button" class="trg-val-link dat-link" data-dat-go="' + esc(col.to + ':' + v) + '">' +
-          '<span class="dat-ln mono">' + v + '</span> ' + datNameHtml(nm) + ' ›</button>';
+          '<span class="dat-ln mono">' + v + '</span> ' + datNameHtml(nm) + '</button>';
       }
       return '<span class="dat-ln mono">' + v + '</span>' + (nm ? ' ' + datNameHtml(nm) : '');
     }
@@ -6158,14 +6256,14 @@
     if (col.isc) {
       var isc = state.iscById.get(Number(v));
       if (!isc) return esc(String(v));
-      return '<button type="button" class="trg-val-link dat-link" data-isc-go="' + isc.id + '">' +
-        '<span class="dat-ln mono">' + isc.id + '</span>' + (isc.name ? ' ' + datNameHtml(isc.name) : '') + ' ›</button>';
+      return '<button type="button" class="trg-val-link dat-link" data-isc-go="script:' + isc.id + '">' +
+        '<span class="dat-ln mono">' + isc.id + '</span>' + (isc.name ? ' ' + datNameHtml(isc.name) : '') + '</button>';
     }
     if (col.tbl) {
       var str = tblItem(v);
       if (!str) return esc(String(v));
       return '<button type="button" class="trg-val-link dat-link" data-tbl-go="' + v + '">' +
-        '<span class="dat-ln mono">' + v + '</span> ' + esc(str.enD) + ' ›</button>';
+        '<span class="dat-ln mono">' + v + '</span> ' + esc(str.enD) + '</button>';
     }
     if (col.kind === 'flags') return '<span class="mono">' + datHex(v) + '</span>';
     if (col.kind === 'group') {
@@ -6302,18 +6400,64 @@
     return list && list.length ? list : null;
   }
 
-  function datHardcodedHtml(t, i) {
+  // v3.34 an item's hardcoded notes by kind. Notes of a few items come before those most of the table shares (more than a
+  // quarter of it), kinds with more of the former first; a crash before anything
+  function datHardKinds(t, list) {
+    var by = new Map();
+    list.forEach(function (r) { by.set(r[1], (by.get(r[1]) || []).concat([r])); });
+    var items = function (r) {
+      return String(r[0]).split(',').reduce(function (n, x) { var d = x.split('-'); return n + (d[1] ? d[1] - d[0] : 0) + 1; }, 0);
+    };
+    var own = function (k) { return k[1].filter(function (r) { return items(r) <= t.rows / 4; }).length; };
+    return Array.from(by).sort(function (a, b) {
+      return (b[0] === '크래시') - (a[0] === '크래시') || own(b) - own(a) || b[1].length - a[1].length;
+    }).map(function (k) { return [k[0], k[1].sort(function (a, b) { return items(a) - items(b); })]; });
+  }
+
+  // The window of those notes ([table, item]): the kinds as choices on top when there is much to read, the kind's name beside its notes
+  function openHardcodedModal(p, opener) {
+    var t = state.datTables.get(p[0]);
+    var i = parseInt(p[1], 10);
     var list = datHardcodedFor(t, i);
-    if (!list) return '';
-    return '<div class="detail-section" data-tr-sec="quirks">' +
-      '<div class="detail-sec-title">하드 코딩</div>' +
-      list.map(function (r) {
-        return '<div class="trg-card dat-hard">' +
-          '<div class="dat-hard-head">' + esc(r[2]) + '</div>' +
-          '<p class="trg-p">' + esc(r[3]) + '</p>' +
-        '</div>';
-      }).join('') +
-    '</div>';
+    var kinds = datHardKinds(t, list);
+    var many = kinds.length > 1 && list.length > 5;
+    var pick = '';  // the kind shown, '' = all
+    var chips = function () {
+      return [['', '전체', list.length]].concat(kinds.map(function (k) { return [k[0], k[0], k[1].length]; })).map(function (c) {
+        return '<button type="button" class="u-modal-chip' + (c[0] === pick ? ' active' : '') + '" data-hard-kind="' + esc(c[0]) + '" aria-pressed="' + (c[0] === pick) + '">' +
+          '<span>' + esc(c[1]) + '</span>' + (c[2] > 1 ? '<span class="m-cnt">' + c[2] + '</span>' : '') + '</button>';
+      }).join('');
+    };
+    var body = function () {
+      return kinds.filter(function (k) { return !pick || k[0] === pick; }).map(function (k) {
+        return '<section class="hard-kind"><h3 class="hard-name">' + esc(k[0]) + '</h3><div class="hard-notes">' + k[1].map(function (r) {
+          return '<div><h4 class="hard-title">' + esc(r[2]) + '</h4><p class="hard-text">' + esc(r[3]) + '</p></div>';
+        }).join('') + '</div></section>';
+      }).join('');
+    };
+    dwinGo('hard:' + p.join(':'), function () {
+      openModal({
+        title: '하드 코딩',
+        subtitleHtml: '<div class="trg-tag">' + esc(datItemName(t, i)) + ' · <span class="mono">' + esc(t.id) + ' ' + i + '</span></div>',
+        toolbar: many ? '<div class="u-modal-chips">' + chips() + '</div>' : '',
+        body: body(),
+        size: 'md',
+        tall: many,
+        opener: opener,
+        onMount: function (tb, bd) {
+          var row = tb.querySelector('.u-modal-chips');
+          if (row) row.addEventListener('click', function (e) {
+            var chip = e.target.closest('[data-hard-kind]');
+            if (!chip) return;
+            pick = chip.getAttribute('data-hard-kind');
+            row.innerHTML = chips();
+            bd.innerHTML = body();
+            bd.scrollTop = 0;
+          });
+        }
+      });
+      els.commonModalDialog.setAttribute('data-tr-sec', 'quirks');
+    });
   }
 
   function datDetailBody(t, i) {
@@ -6351,7 +6495,6 @@
           '</div>';
       }
     }
-    html += datHardcodedHtml(t, i);
     return html;
   }
 
@@ -6361,14 +6504,22 @@
   }
 
   function datHeadTag(entry) {
-    return '<div class="trg-tag mono">' + esc(entry.t) + ' ' + entry.i + '</div>';
+    var hard = datHardcodedFor(state.datTables.get(entry.t), entry.i);
+    return '<div class="trg-tag"><span class="mono">' + esc(entry.t) + ' ' + entry.i + '</span>' +
+      (hard ? ' · <button type="button" class="trg-val-link" data-dat-hard="' + esc(entry.t) + ':' + entry.i + '">하드 코딩 ' + hard.length + '</button>' : '') + '</div>';
   }
 
   function datPrevName() {
     var s = state.dat.stack;
     if (s.length < 2) return '';
     var p = s[s.length - 2];
-    return datItemName(state.datTables.get(p.t), p.i);
+    var top = datTop();
+    var name = datItemName(state.datTables.get(p.t), p.i);
+    return (name === datItemName(state.datTables.get(top.t), top.i) ? p.t + ' · ' : '') + name;  // Marine of flingy, of sprites
+  }
+
+  function datPanelHead() {
+    return secDetailHead({ closeAttr: 'data-dat-close', backAttr: 'data-dat-back', backLabel: datPrevName(), pos: secItemPos('dat') });
   }
 
   // Detail panel (PC docked / mobile full-screen)
@@ -6376,17 +6527,11 @@
     var top = datTop();
     var t = top ? state.datTables.get(top.t) : null;
     if (!t) return '';
-    var prev = datPrevName();
     var name = datItemName(t, top.i);
     return (
       '<aside class="trg-aside dat-aside" aria-label="' + esc(name) + '">' +
         DETAIL_RESIZER_HTML +
-        secDetailHead({
-          closeAttr: 'data-dat-close',
-          backAttr: 'data-dat-back',
-          backLabel: prev,
-          pos: secItemPos('dat')
-        }) +
+        datPanelHead() +
         '<div class="trg-aside-body detail-body">' +
           secDetailTitleBlock(name, datHeadTag(top)) +
           datDetailBody(t, top.i) +
@@ -6400,19 +6545,168 @@
     return s.length && s[0].t === state.dat.table ? s[0].i : -1;
   }
 
-  function datRowHtml(t, it, compact, sel) {
-    var sums = t._summaryCols.map(function (sc) {
-      var v = datRaw(sc[0], it.i);
-      return v === null ? '' : datPlain(sc[0], v);
+  /* v3.34 the list's columns: none at first (names only), then what is ticked in the 컬럼 window. The choice is kept per table
+     in the browser. Pressing a header sorts; columns too many for the list slide sideways under the number and the name. A
+     phone writes the values under the name. */
+  var DAT_COLS_KEY = 'eud-dict-dat-cols';
+  var DAT_NO_W = 60;
+
+  // The chosen columns in the order of the table's groups
+  function datCols(t) {
+    if (!state.dat.cols) {
+      try { state.dat.cols = JSON.parse(localStorage.getItem(DAT_COLS_KEY)); } catch (e) {}
+      state.dat.cols = state.dat.cols || {};
+    }
+    var on = state.dat.cols[t.id] || [];
+    return [].concat.apply([], t.groups.map(function (g) { return g[1]; }))
+      .filter(function (n) { return on.indexOf(n) !== -1; }).map(function (n) { return t._col[n]; });
+  }
+
+  function datSetCols(names) {
+    state.dat.cols[datCurrent().id] = names;
+    try { localStorage.setItem(DAT_COLS_KEY, JSON.stringify(state.dat.cols)); } catch (e) {}
+    datRedraw();
+  }
+
+  // The 컬럼 window: every column of the table by its group. A group's box takes them all, 이것만 leaves that group alone and
+  // closes; the list follows each box at once
+  function openDatColsModal(opener) {
+    var t = datCurrent();
+    openModal({
+      title: '컬럼',
+      subtitleHtml: '<div class="trg-tag mono">' + esc(t.id) + '.dat</div>',
+      body: '<div class="dat-pick">' + t.groups.map(function (g, k) {
+        return '<div class="dat-pick-group">' +
+          '<div class="dat-pick-head"><label class="dat-pick-row"><input type="checkbox" data-dat-pick-group="' + k + '"><span>' + esc(g[0]) + '</span></label>' +
+            '<button type="button" class="link-btn dat-pick-only" data-dat-pick-only="' + k + '">이것만</button></div>' +
+          g[1].map(function (n) {
+            return '<label class="dat-pick-row"><input type="checkbox" data-dat-pick="' + esc(n) + '"><span>' + datColNameHtml(t._col[n]) + '</span></label>';
+          }).join('') + '</div>';
+      }).join('') + '</div>',
+      footer: '<button type="button" class="compact-btn" data-dat-pick-none>전체 해제</button>',
+      size: 'lg',
+      opener: opener
     });
+    els.commonModalDialog.classList.add('cols-modal');
+    datPickSync();
+  }
+
+  // The boxes as the list stands
+  function datPickSync() {
+    var t = datCurrent();
+    var on = datCols(t).map(function (c) { return c.name; });
+    els.commonModalBody.querySelectorAll('[data-dat-pick]').forEach(function (b) { b.checked = on.indexOf(b.getAttribute('data-dat-pick')) !== -1; });
+    els.commonModalBody.querySelectorAll('[data-dat-pick-group]').forEach(function (b) {
+      var g = t.groups[parseInt(b.getAttribute('data-dat-pick-group'), 10)][1];
+      var n = g.filter(function (x) { return on.indexOf(x) !== -1; }).length;
+      b.checked = n === g.length;
+      b.indeterminate = n > 0 && n < g.length;
+    });
+  }
+
+  function datPickChange(box) {
+    var t = datCurrent();
+    var hit = box.hasAttribute('data-dat-pick') ? [box.getAttribute('data-dat-pick')] : t.groups[parseInt(box.getAttribute('data-dat-pick-group'), 10)][1];
+    datSetCols(datCols(t).map(function (c) { return c.name; }).filter(function (n) { return hit.indexOf(n) === -1; }).concat(box.checked ? hit : []));
+    datPickSync();
+  }
+
+  // A column whose values have names (another item, a text, a word); the rest are numbers
+  function datNamed(col) {
+    return Boolean(col.kind === 'link' || col.to || col.isc || col.tbl || col.enum || col.list);
+  }
+
+  // A value as the list shows it: { n: the number, nm: its name (a file by its last part), tip: what the detail says besides }
+  function datCell(col, i) {
+    var v = datRaw(col, i);
+    if (v === null) return { n: '', nm: '', tip: '' };
+    if (col.kind === 'flags') {
+      return { n: datHex(v), nm: '', tip: (col.bits || []).concat(col.extraBits || []).filter(function (b) { return (Number(v) & b[0]) !== 0; })
+        .map(function (b) { return b[1]; }).join(' · ') };
+    }
+    if (col.kind === 'group') {
+      var parts = datParts(col, v);
+      return { n: parts.join(' · '), nm: '', tip: col.parts.map(function (p, k) { return p[2] + ' ' + parts[k]; }).join(' · ') };
+    }
+    if (!datNamed(col)) return { n: datPlain(col, v), nm: '', tip: col.unit ? datConvert(col.unit, Number(v)) : '' };
+    var nm = datValueName(col, v) || (col.to && datItemName(state.datTables.get(col.to), v)) ||
+      (col.isc && (state.iscById.get(Number(v)) || {}).name) || (col.tbl && (tblItem(v) || {}).enD) || '';
+    return { n: String(v), nm: nm.split('\\').pop(), tip: nm };
+  }
+
+  function datParts(col, v) {
+    var whole = BigInt(v);
+    return col.parts.map(function (p) {
+      var bits = BigInt(p[1] * 8);
+      var part = whole & ((1n << bits) - 1n);
+      whole >>= bits;
+      return Number(part);
+    });
+  }
+
+  // The order shown: { key: '#' number | '@' name | a chosen column, dir }; null = the filter's own order
+  function datSortNow(cols) {
+    var s = state.dat.sort;
+    if (s && s.t === state.dat.table && (s.key === '#' || s.key === '@' || cols.some(function (c) { return c.name === s.key; }))) return s;
+    return (state.sectionQuery.dat || '').trim() ? null : { key: '#', dir: 1 };
+  }
+
+  // By the stored value (a value of parts: part by part); items the column does not cover go last
+  function datSorted(t, cols, list) {
+    var s = datSortNow(cols);
+    if (!s || (s.key === '#' && s.dir === 1)) return list;
+    var col = t._col[s.key];
+    var val = {};
+    list.forEach(function (it) {
+      var v = s.key === '#' ? it.i : s.key === '@' ? it._hay : datRaw(col, it.i);
+      val[it.i] = v !== null && col && col.kind === 'group' ? datParts(col, v).reduce(function (a, p) { return a * 65536 + p; }, 0) : v;
+    });
+    return list.slice().sort(function (a, b) {
+      var x = val[a.i];
+      var y = val[b.i];
+      if (x === null || y === null) return x === y ? a.i - b.i : x === null ? 1 : -1;
+      return (x < y ? -s.dir : x > y ? s.dir : 0) || a.i - b.i;
+    });
+  }
+
+  // Numbers start from the largest, names and numbers of items from the first
+  function datSortBy(key) {
+    var t = datCurrent();
+    var now = datSortNow(datCols(t));
+    var col = t._col[key];
+    state.dat.sort = { t: t.id, key: key, dir: now && now.key === key ? -now.dir : col && !datNamed(col) ? -1 : 1 };
+    var box = datBox();
+    var x = box ? box.scrollLeft : 0;  // the column pressed stays in sight
+    datRedraw();
+    pageToTop();
+    if (box) box.scrollLeft = x;
+  }
+
+  function datHeadHtml(cols) {
+    var s = datSortNow(cols);
+    var cell = function (key, label, attrs) {
+      var on = s && s.key === key;
+      return '<th' + attrs + (on ? ' aria-sort="' + (s.dir > 0 ? 'ascending' : 'descending') + '"' : '') + '>' +
+        '<button type="button" class="sort-btn' + (on ? ' active' : '') + '" data-dat-sort="' + esc(key) + '"><span class="dat-lbl">' + label + '</span>' +
+        '<span class="sort-ind" aria-hidden="true">' + (on ? (s.dir > 0 ? '▲' : '▼') : '') + '</span></button></th>';
+    };
+    return cell('#', '번호', ' class="dat-num"') + cell('@', '이름', '') + cols.map(function (c) {
+      return cell(c.name, datColNameHtml(c), ' class="' + (datNamed(c) ? 'dat-txt' : 'dat-num') + '" title="' + esc(c.en) + '"');
+    }).join('') + (cols.length ? '<th class="dat-fill"></th>' : '');
+  }
+
+  function datRowHtml(cols, it, compact, sel) {
     if (compact) {
-      var line = t._summaryCols.map(function (sc, k) { return sc[1] + ' ' + sums[k]; }).join(' · ');
+      var line = cols.map(function (c) {
+        var x = datCell(c, it.i);
+        return x.n === '' ? '' : '<span class="dat-lbl">' + datColNameHtml(c) + ' <b>' + esc(x.n + (x.nm ? ' ' + x.nm : '')) + '</b></span>';
+      }).join('');
       return (
         '<button type="button" class="trg-item dat-item" data-dat-row="' + it.i + '">' +
           '<span class="trg-no mono">' + it.i + '</span>' +
           '<span class="trg-mid">' +
             '<span class="trg-name">' + datNameHtml(it.name) + '</span>' +
-            (line ? '<span class="trg-args mono">' + esc(line) + '</span>' : '') +
+            (line ? '<span class="dat-line">' + line + '</span>' : '') +
           '</span>' +
         '</button>'
       );
@@ -6421,69 +6715,169 @@
       '<tr class="trg-tr' + (it.i === sel ? ' selected' : '') + '" data-dat-row="' + it.i + '" tabindex="0">' +
         '<td class="trg-no mono">' + it.i + '</td>' +
         '<td><span class="trg-name" title="' + esc(it.name) + '">' + datNameHtml(it.name) + '</span></td>' +
-        sums.map(function (s) { return '<td class="dat-num mono">' + esc(s) + '</td>'; }).join('') +
+        cols.map(function (c) {
+          var x = datCell(c, it.i);
+          var tip = x.tip ? ' title="' + esc(x.tip) + '"' : '';
+          return datNamed(c)
+            ? '<td class="dat-txt"' + tip + '>' + (x.n === '' ? '' : '<span class="dat-ln mono">' + x.n + '</span> ' + esc(x.nm)) + '</td>'
+            : '<td class="dat-num mono"' + tip + '>' + esc(x.n) + '</td>';
+        }).join('') +
+        (cols.length ? '<td class="dat-fill"></td>' : '') +
       '</tr>'
     );
   }
 
-  function datRender(list) {
+  // The list from state.dat.base: the rows drawn so far (one batch at first), the table's head
+  function datListHtml() {
     var t = datCurrent();
-    var compact = trgIsCompact();
-    state.dat.list = list;
-    state.dat.compact = compact;
-    state.dat.shown = 0;
-    if (!t) return '';
-    var sel = datSelectedRow();
-    var first = list.slice(0, DAT_BATCH);
+    var cols = datCols(t);
+    var compact = state.dat.compact;
+    var list = datSorted(t, cols, state.dat.base);
+    state.dat.list = state.sectionList.dat = list;
+    var first = list.slice(0, Math.max(DAT_BATCH, state.dat.shown));
     state.dat.shown = first.length;
-    var rows = first.map(function (it) { return datRowHtml(t, it, compact, sel); }).join('');
-    var listHtml = compact
-      ? (list.length ? '<div class="trg-list dat-list" data-dat-rows>' + rows + '</div>' : '<div class="empty-state">일치 없음</div>')
-      : '<div class="section-table-wrap trg-table-wrap">' +
-          '<table class="sec-table trg-table dat-table">' +
-            '<thead><tr><th>번호</th><th>이름</th>' +
-              t._summaryCols.map(function (sc) { return '<th class="dat-num">' + esc(sc[1]) + '</th>'; }).join('') +
-            '</tr></thead>' +
-            '<tbody data-dat-rows>' + rows + '</tbody>' +
-          '</table>' +
-        '</div>' +
-        (!list.length ? '<div class="empty-state">일치 없음</div>' : '');
+    var sel = datSelectedRow();
+    var rows = first.map(function (it) { return datRowHtml(cols, it, compact, sel); }).join('');
+    var tail = list.length ? '<div class="dat-sentinel" aria-hidden="true"></div>' : '<div class="empty-state">일치 없음</div>';
+    if (compact) return (list.length ? '<div class="trg-list dat-list" data-dat-rows>' + rows + '</div>' : '') + tail;
+    return '<div class="section-table-wrap trg-table-wrap">' +
+        '<table class="sec-table trg-table dat-grid">' +
+          '<colgroup><col><col>' + cols.map(function () { return '<col>'; }).join('') + (cols.length ? '<col class="dat-fill">' : '') + '</colgroup>' +
+          '<thead><tr>' + datHeadHtml(cols) + '</tr></thead>' +
+          '<tbody data-dat-rows>' + rows + '</tbody>' +
+        '</table>' +
+      '</div>' + tail;
+  }
+
+  function datRender(list) {
+    state.dat.base = list;
+    state.dat.compact = trgIsCompact();
+    state.dat.shown = 0;
+    if (!datCurrent()) return '';
+    var listHtml = datListHtml();
     var panel = state.dat.stack.length ? datPanel() : '';
     return (
       '<div class="trg-split' + (panel ? ' has-detail' : '') + '">' +
-        '<div class="trg-main">' + listHtml + (list.length ? '<div class="dat-sentinel" aria-hidden="true"></div>' : '') + '</div>' +
+        '<div class="trg-main">' + listHtml + '</div>' +
         panel +
       '</div>'
     );
   }
 
+  // Columns or order changed: the list alone is drawn again, the panel and the place in the list stay
+  function datRedraw() {
+    var refs = state.sectionPanes.dat;
+    refs.body.querySelector('.trg-main').innerHTML = datListHtml();
+    var head = refs.body.querySelector('.dat-aside .detail-header');
+    if (head) head.outerHTML = datPanelHead();
+    datAfterRender(refs);
+  }
+
+  var datPen = null;
+
+  function datTextWidth(text, font) {
+    if (!datPen) datPen = document.createElement('canvas').getContext('2d');
+    datPen.font = font + ' ' + getComputedStyle(document.body).fontFamily;
+    return datPen.measureText(text).width;
+  }
+
+  // What a column needs: its header or its longest value, up to 220px
+  function datColWidth(col) {
+    if (!col._w) {
+      var seen = new Set();
+      for (var i = col.first; i <= col.last; i++) {
+        var x = datCell(col, i);
+        seen.add(x.n + (x.nm ? ' ' + x.nm : ''));
+      }
+      seen.forEach(function (s) { col._w = Math.max(col._w || 0, datTextWidth(s, '13px')); });
+    }
+    var head = datTextWidth(I18N.lang === 'en' ? col.en : col.ko || col.en, '600 11px');
+    return Math.ceil(Math.min(220, Math.max(col._w, head))) + 18;
+  }
+
+  /* Column widths. When the list has no room for all of them the names and the named values give way first; past that the list
+     becomes its own scroll box (.is-wide). Its top is where the page's list starts, so the place in the list carries over. */
+  function datFit() {
+    var main = document.querySelector('#section-dat .trg-main');
+    var table = main ? main.querySelector('.dat-grid') : null;
+    if (!table || !main.offsetWidth) return;
+    var t = datCurrent();
+    var cols = datCols(t);
+    if (!t._nw) t._nw = Math.ceil(Math.min(300, Math.max.apply(null, t.names.map(function (n) { return datTextWidth(n, '600 13px'); })))) + 30;
+    var w = [DAT_NO_W, t._nw].concat(cols.map(datColWidth));
+    var give = w.map(function (x, k) { return k === 1 ? Math.max(0, x - 150) : k > 1 && datNamed(cols[k - 2]) ? Math.max(0, x - 96) : 0; });
+    var sum = function (a) { return a.reduce(function (x, y) { return x + y; }, 0); };
+    var over = sum(w) - main.offsetWidth;
+    var wide = cols.length > 0 && over > sum(give);
+    if (wide) w[1] = Math.min(w[1], Math.max(150, Math.round(main.offsetWidth * 0.36)));  // the held names leave room for the rest
+    else if (over > 0) w = w.map(function (x, k) { return x - Math.ceil(give[k] * over / sum(give)); });
+    table.querySelectorAll('col:not(.dat-fill)').forEach(function (c, k) { c.style.width = cols.length || !k ? w[k] + 'px' : ''; });
+    table.style.width = wide ? sum(w) + 'px' : '';
+    if (wide === main.classList.contains('is-wide')) return;
+    var y = wide ? (state.scrollLocked ? state.savedScrollY : window.scrollY) : main.scrollTop;
+    main.classList.toggle('is-wide', wide);
+    if (state.scrollLocked) {
+      state.savedScrollY = wide ? 0 : y;
+      document.body.style.top = -state.savedScrollY + 'px';
+    } else {
+      window.scrollTo(0, wide ? 0 : y);
+    }
+    main.scrollTop = wide ? y : 0;
+    datWatch(main);
+  }
+
+  // The list's own scroll box while it has one
+  function datBox() {
+    return state.section === 'dat' ? document.querySelector('#section-dat .trg-main.is-wide') : null;
+  }
+
+  function pageToTop() {
+    window.scrollTo(0, 0);
+    var box = datBox();
+    if (box) box.scrollTop = 0;
+  }
+
   var datObserver = null;
+  var datSizer = null;
 
   function datAppendBatch() {
     var refs = state.sectionPanes && state.sectionPanes.dat;
     var box = refs ? refs.body.querySelector('[data-dat-rows]') : null;
     var t = datCurrent();
     if (!box || !t || state.dat.shown >= state.dat.list.length) return;
+    var cols = datCols(t);
     var next = state.dat.list.slice(state.dat.shown, state.dat.shown + DAT_BATCH);
     var sel = datSelectedRow();
-    box.insertAdjacentHTML('beforeend', next.map(function (it) { return datRowHtml(t, it, state.dat.compact, sel); }).join(''));
+    box.insertAdjacentHTML('beforeend', next.map(function (it) { return datRowHtml(cols, it, state.dat.compact, sel); }).join(''));
     state.dat.shown += next.length;
   }
 
-  function datAfterRender(refs) {
-    var sentinel = refs.body.querySelector('.dat-sentinel');
-    if (!sentinel) return;
-    if (!('IntersectionObserver' in window)) {
-      while (state.dat.shown < state.dat.list.length) datAppendBatch();
-      return;
-    }
+  // The next batch when the end of the list comes near
+  function datWatch(main) {
+    var sentinel = main.querySelector('.dat-sentinel');
     if (datObserver) datObserver.disconnect();
+    if (!sentinel) return;
     datObserver = new IntersectionObserver(function (entries) {
       for (var e = 0; e < entries.length; e++) {
         if (entries[e].isIntersecting && state.section === 'dat') datAppendBatch();
       }
-    }, { rootMargin: '600px 0px' });
+    }, { root: main.classList.contains('is-wide') ? main : null, rootMargin: '600px 0px' });
     datObserver.observe(sentinel);
+  }
+
+  function datAfterRender(refs) {
+    var main = refs.body.querySelector('.trg-main');
+    if (!main) return;
+    var n = datCols(datCurrent()).length;  // the 컬럼 button says how many, as the dictionary's 필터 does
+    var badge = refs.cols.querySelector('.filter-badge');
+    badge.textContent = n;
+    badge.hidden = !n;
+    refs.cols.classList.toggle('has-filters', n > 0);
+    datFit();
+    datWatch(main);
+    if (!datSizer) datSizer = new ResizeObserver(datFit);
+    datSizer.disconnect();
+    datSizer.observe(main);
   }
 
   // Detail changes redraw only the panel and the row mark, so the long list keeps its place
@@ -6497,23 +6891,12 @@
     if (html) split.insertAdjacentHTML('beforeend', html);
     split.classList.toggle('has-detail', Boolean(html));
     syncSectionDetailOverlay();
+    datFit();
     var sel = datSelectedRow();
     var trs = split.querySelectorAll('tr[data-dat-row]');
     for (var k = 0; k < trs.length; k++) {
       trs[k].classList.toggle('selected', parseInt(trs[k].getAttribute('data-dat-row'), 10) === sel);
     }
-  }
-
-  function datShow() {
-    datRefreshPanel();
-    syncLayoutClasses();
-  }
-
-  // +1 with an entry: step into a linked item; -1: one step back
-  function datStep(dir, entry) {
-    if (dir > 0) state.dat.stack.push(entry);
-    else if (state.dat.stack.length > 1) state.dat.stack.pop();
-    datShow();
   }
 
   function datParseGo(s) {
@@ -6532,33 +6915,27 @@
       secHandleSidePick('dat', tbl.getAttribute('data-dat-table'));
       return true;
     }
+    var cols = e.target.closest('[data-dat-cols]');
+    if (cols) {
+      openDatColsModal(cols);
+      return true;
+    }
+    var sort = e.target.closest('[data-dat-sort]');
+    if (sort) {
+      datSortBy(sort.getAttribute('data-dat-sort'));
+      return true;
+    }
     if (e.target.closest('[data-dat-close]')) {
       closeSecDetail('dat', true);
       return true;
     }
     if (e.target.closest('[data-dat-back]')) {
-      datStep(-1);
-      return true;
-    }
-    var go = e.target.closest('[data-dat-go]');
-    if (go) {
-      var entry = datParseGo(go.getAttribute('data-dat-go'));
-      if (entry) datStep(1, entry);
+      panelStep('dat');
       return true;
     }
     var row = e.target.closest('[data-dat-row]');
     if (row) {
       secOpenItem('dat', [{ t: state.dat.table, i: parseInt(row.getAttribute('data-dat-row'), 10) }], true, row);
-      return true;
-    }
-    var iscGo = e.target.closest('[data-isc-go]');
-    if (iscGo) {
-      xsecGo({ sec: 'iscript', mode: 'scripts', isc: [{ k: 'script', s: parseInt(iscGo.getAttribute('data-isc-go'), 10) }] }, iscGo);
-      return true;
-    }
-    var tblGo = e.target.closest('[data-tbl-go]');
-    if (tblGo) {
-      xsecGo({ sec: 'tbl', tbl: parseInt(tblGo.getAttribute('data-tbl-go'), 10) }, tblGo);
       return true;
     }
     return false;
@@ -6615,10 +6992,11 @@
     if (f.dat) {
       var ct = state.datTables.get(f.dat);
       var cc = f.col && ct ? ct._col[f.col] : null;
-      return '<button type="button" class="trg-val-link chk-link" data-chk-dat="' + esc(f.dat) + '">' +
-        esc(f.dat + (cc ? ' ' + cc.en : '')) + ' ›</button>';
+      return cc
+        ? '<button type="button" class="trg-val-link chk-link" data-open-dat-col="' + esc(f.dat + ':' + cc.name) + '">' + esc(f.dat + ' ' + cc.en) + '</button>'
+        : xsecLink({ sec: 'dat', table: f.dat, dat: [] }, 'trg-val-link chk-link', f.dat + ' ›');
     }
-    if (f.trg) return '<button type="button" class="trg-val-link chk-link" data-chk-trg="' + esc(f.trg) + '">Triggers 구조 ›</button>';
+    if (f.trg) return xsecLink({ sec: 'triggers', mode: f.trg }, 'trg-val-link chk-link', 'Triggers 구조 ›');
     return f.text ? chkText(f.text) : '';
   }
 
@@ -6761,16 +7139,6 @@
     }
   }
 
-  // A field value that points somewhere: DAT (that table chosen) or the Triggers 구조 view; back returns here
-  function chkFollow(el) {
-    var dat = el.getAttribute('data-chk-dat');
-    if (dat) {
-      if (state.datTables.has(dat)) xsecGo({ sec: 'dat', table: dat, dat: [] }, el);
-      return;
-    }
-    if (el.getAttribute('data-chk-trg') === 'layout') xsecGo({ sec: 'triggers', mode: 'layout' }, el);
-  }
-
   // Clicks inside the CHK pane; true when handled
   function chkHandleClick(e) {
     var grp = e.target.closest('[data-chk-group]');
@@ -6780,16 +7148,6 @@
     }
     if (e.target.closest('[data-chk-close]')) {
       closeSecDetail('chk', true);
-      return true;
-    }
-    var link = e.target.closest('[data-chk-dat], [data-chk-trg]');
-    if (link) {
-      chkFollow(link);
-      return true;
-    }
-    var rowLink = e.target.closest('[data-trg-row]');
-    if (rowLink) {
-      trgOpenDictRow(rowLink.getAttribute('data-trg-row'), rowLink);
       return true;
     }
     var row = e.target.closest('[data-chk-sec]');
@@ -6885,8 +7243,8 @@
         '<tr>' +
           '<td class="trg-arg-name" data-dat-col="' + esc(u.col.name) + '">' + datColNameHtml(u.col) + '</td>' +
           '<td class="dat-val">' +
-            '<button type="button" class="trg-val-link dat-link" data-tbl-dat="' + esc(u.t + ':' + u.i) + '">' +
-              '<span class="dat-ln mono">' + esc(u.t) + ' ' + u.i + '</span> ' + datNameHtml(datItemName(state.datTables.get(u.t), u.i)) + ' ›' +
+            '<button type="button" class="trg-val-link dat-link" data-dat-go="' + esc(u.t + ':' + u.i) + '">' +
+              '<span class="dat-ln mono">' + esc(u.t) + ' ' + u.i + '</span> ' + datNameHtml(datItemName(state.datTables.get(u.t), u.i)) +
             '</button>' +
           '</td>' +
         '</tr>'
@@ -7004,19 +7362,8 @@
     tblSyncExpand();
   }
 
-  function tblParseDat(s) {
-    var m = /^([a-z]+):(\d+)$/.exec(s || '');
-    return m && state.datTables.has(m[1]) ? { t: m[1], i: parseInt(m[2], 10) } : null;
-  }
-
   // Clicks inside the TBL pane; true when handled
   function tblHandleClick(e) {
-    var use = e.target.closest('[data-tbl-dat]');
-    if (use) {
-      var entry = tblParseDat(use.getAttribute('data-tbl-dat'));
-      if (entry) xsecGo({ sec: 'dat', dat: [entry] }, use);
-      return true;
-    }
     var row = e.target.closest('[data-tbl-row]');
     if (row) {
       var n = parseInt(row.getAttribute('data-tbl-row'), 10);
@@ -7067,7 +7414,6 @@
       return;
     }
     var has = false;
-    var mobileTrgVal = -1;
     var trgOp = null;
     if (x.sec === 'dat') {
       state.dat.stack = (x.dat || []).filter(function (s) { return state.datTables.has(s.t); }).map(function (s) { return { t: s.t, i: s.i }; });
@@ -7107,7 +7453,6 @@
       state.trg.sel = trgOp ? x.sel : '';
       state.trg.view = trgOp && !trgIsCompact() && typeof x.view === 'number' ? x.view : -1;
       state.trg.vq = '';
-      if (trgOp && trgIsCompact() && typeof x.view === 'number' && x.view >= 0) mobileTrgVal = x.view;
       has = Boolean(trgOp);
     }
     setSection(x.sec, { updateHash: false });
@@ -7121,9 +7466,6 @@
       try {
         history.pushState({ depth: state.overlayStack.length, xsec: x, arrived: true }, '', '#' + destHash);
       } catch (e) {}
-    }
-    if (mobileTrgVal >= 0 && trgOp) {
-      trgOpenValues(trgOp, mobileTrgVal, null);
     }
     syncLayoutClasses();
   }
@@ -7229,7 +7571,16 @@
     return out;
   }
 
-  function aiLineHtml(file, c, inView) {
+  // The entry xsecGo takes for a data-ai-go link: 'script:<i>' | 'at:<i>:<position>' | 'op:<number>'; a position under its script
+  function aiGoItem(p) {
+    var n = parseInt(p[1], 10);
+    if (p[0] === 'op') return { sec: 'ai', mode: 'ops', ai: [{ k: 'op', op: n }] };
+    var st = [{ k: 'script', i: n }];
+    if (p[0] === 'at') st.push({ k: 'at', i: n, o: parseInt(p[2], 10) });
+    return { sec: 'ai', mode: 'scripts', ai: st };
+  }
+
+  function aiLineHtml(s, c, inView) {
     var op = state.aiOps[c[1]];
     if (!op) return '<span class="isc-op mono">' + c[1] + '</span>';
     var parts = [];
@@ -7238,9 +7589,9 @@
       var v = c[2 + k];
       if (l === 'S' || l === 'X') return;
       if (l === 'L') {
-        parts.push(inView[v] || !state.aiCode[file].has(v)
+        parts.push(inView[v] || !state.aiCode[s.file].has(v)
           ? esc(iscPos(v))
-          : '<button type="button" class="isc-jump" data-ai-at="' + v + '">' + esc(iscPos(v)) + '</button>');
+          : '<button type="button" class="isc-jump" data-ai-go="at:' + s.idx + ':' + v + '">' + esc(iscPos(v)) + '</button>');
         return;
       }
       parts.push(String(v));
@@ -7249,13 +7600,13 @@
         if (nm) names.push(datNameHtml(nm));
       }
     });
-    return '<button type="button" class="isc-op mono" data-ai-op="' + op.num + '">' + esc(op.name) + '</button>' +
+    return '<button type="button" class="isc-op mono" data-ai-go="op:' + op.num + '">' + esc(op.name) + '</button>' +
       (parts.length ? ' <span class="isc-args mono">' + parts.join(' ') + '</span>' : '') +
       (names.length ? ' <span class="isc-ref">' + names.join(' · ') + '</span>' : '');
   }
 
-  function aiLinesHtml(file, start) {
-    var run = aiRun(file, start);
+  function aiLinesHtml(s, start, more) {
+    var run = aiRun(s.file, start);
     var inView = {};
     run.forEach(function (c) { inView[c[0]] = true; });
     var tagged = {};
@@ -7263,7 +7614,7 @@
       var op = state.aiOps[c[1]];
       (op ? op.letters : []).forEach(function (l, k) { if (l === 'L' && inView[c[2 + k]]) tagged[c[2 + k]] = true; });
     });
-    var shown = state.ai.more ? run : run.slice(0, AI_LINE_PAGE);
+    var shown = more ? run : run.slice(0, AI_LINE_PAGE);
     var hasTags = shown.some(function (c) { return Boolean(tagged[c[0]]); });
     return (
       '<div class="detail-section">' +
@@ -7273,7 +7624,7 @@
             return (
               '<div class="isc-ln">' +
                 '<span class="isc-tick ai-tag mono">' + (tagged[c[0]] ? iscPos(c[0]) : '') + '</span>' +
-                '<span class="isc-code">' + aiLineHtml(file, c, inView) + '</span>' +
+                '<span class="isc-code">' + aiLineHtml(s, c, inView) + '</span>' +
               '</div>'
             );
           }).join('') +
@@ -7311,7 +7662,7 @@
       (e.k === 'at' ? iscPos(e.o) : trSplit('명령 ' + s.n + (s.loc ? ' · 로케이션' : ''))) + '</div>';
   }
 
-  function aiOpBody(op) {
+  function aiOpBody(op, more) {
     var html = op.does.length
       ? '<div class="detail-section"><div class="detail-sec-title">동작</div><div class="trg-card">' +
           op.does.map(function (t) { return '<p class="trg-p">' + chkText(t) + '</p>'; }).join('') +
@@ -7319,7 +7670,7 @@
       : '';
     var users = (state.aiData.opUsers || [])[op.num] || [];
     if (!users.length) return html;
-    var shown = state.ai.more ? users : users.slice(0, AI_USE_PAGE);
+    var shown = more ? users : users.slice(0, AI_USE_PAGE);
     return html +
       '<div class="detail-section">' +
         '<div class="detail-sec-title">쓰는 스크립트 ' + users.length.toLocaleString() + '</div>' +
@@ -7327,9 +7678,9 @@
           shown.map(function (k) {
             var s = state.aiScripts[k];
             return (
-              '<button type="button" class="isc-row" data-ai-script="' + k + '">' +
+              '<button type="button" class="isc-row" data-ai-go="script:' + k + '">' +
                 '<span class="isc-row-name">' + esc(s.name || s.code) + '</span>' +
-                '<span class="isc-row-meta mono">' + esc(s.code) + '</span><span class="isc-row-go">›</span>' +
+                '<span class="isc-row-meta mono">' + esc(s.code) + '</span>' +
               '</button>'
             );
           }).join('') +
@@ -7338,14 +7689,14 @@
       '</div>';
   }
 
-  function aiBody(e) {
+  function aiBody(e, more) {
     if (e.k === 'op') {
       var op = state.aiOps[e.op];
-      return op ? aiOpBody(op) : '';
+      return op ? aiOpBody(op, more) : '';
     }
     var s = state.aiScripts[e.i];
     if (!s || s.file < 0) return '';
-    return aiLinesHtml(s.file, e.k === 'at' ? e.o : s.body);
+    return aiLinesHtml(s, e.k === 'at' ? e.o : s.body, more);
   }
 
   function aiPanel() {
@@ -7365,7 +7716,7 @@
         }) +
         '<div class="trg-aside-body detail-body">' +
           secDetailTitleBlock(name, aiHeadSub(top)) +
-          aiBody(top) +
+          aiBody(top, state.ai.more) +
         '</div>' +
       '</aside>'
     );
@@ -7390,18 +7741,6 @@
     }
     var body = split.querySelector('.ai-aside .trg-aside-body');
     if (body) body.scrollTop = 0;
-  }
-
-  function aiShow() {
-    aiRefreshPanel();
-    syncLayoutClasses();
-  }
-
-  function aiStep(dir, entry) {
-    state.ai.more = false;
-    if (dir > 0) state.ai.stack.push(entry);
-    else if (state.ai.stack.length > 1) state.ai.stack.pop();
-    aiShow();
   }
 
   function aiRulesHtml() {
@@ -7490,35 +7829,6 @@
     return '<div class="trg-split' + (panel ? ' has-detail' : '') + '"><div class="trg-main">' + listHtml + '</div>' + panel + '</div>';
   }
 
-  function aiContextScript() {
-    for (var k = state.ai.stack.length - 1; k >= 0; k--) {
-      if (state.ai.stack[k].i !== undefined) return state.ai.stack[k].i;
-    }
-    return null;
-  }
-
-  // Clicks inside the detail (PC panel or phone sheet); true when handled
-  function aiDetailClick(e) {
-    var el = e.target.closest('[data-ai-at], [data-ai-op], [data-ai-more], [data-ai-script]');
-    if (!el || !state.ai.stack.length) return false;
-    if (el.hasAttribute('data-ai-more')) {
-      state.ai.more = true;
-      aiShow(el);
-      return true;
-    }
-    if (el.hasAttribute('data-ai-op')) {
-      aiStep(1, { k: 'op', op: parseInt(el.getAttribute('data-ai-op'), 10) }, el);
-      return true;
-    }
-    if (el.hasAttribute('data-ai-script')) {
-      aiStep(1, { k: 'script', i: parseInt(el.getAttribute('data-ai-script'), 10) }, el);
-      return true;
-    }
-    var i = aiContextScript();
-    if (i !== null) aiStep(1, { k: 'at', i: i, o: parseInt(el.getAttribute('data-ai-at'), 10) }, el);
-    return true;
-  }
-
   // Clicks inside the AI Script pane; true when handled
   function aiHandleClick(e) {
     var modeBtn = e.target.closest('[data-ai-mode]');
@@ -7531,15 +7841,14 @@
       return true;
     }
     if (e.target.closest('[data-ai-back]')) {
-      aiStep(-1);
+      panelStep('ai');
       return true;
     }
-    var rowLink = e.target.closest('[data-trg-row]');
-    if (rowLink) {
-      trgOpenDictRow(rowLink.getAttribute('data-trg-row'), rowLink);
+    if (e.target.closest('[data-ai-more]')) {
+      state.ai.more = true;
+      panelDraw('ai', e.target.closest('.trg-aside-body').scrollTop);
       return true;
     }
-    if (e.target.closest('.ai-aside') && aiDetailClick(e)) return true;
     var row = e.target.closest('[data-ai-script], [data-ai-opl]');
     if (row) {
       secOpenItem('ai', [row.hasAttribute('data-ai-script')
@@ -7746,14 +8055,26 @@
     return use;
   }
 
+  // The entry xsecGo takes for a data-isc-go link: 'script:<id>' | 'anim:<id>:<animation>' | 'at:<id>:<position>' | 'op:<number>';
+  // an animation or a position under its script
+  function iscGoItem(p) {
+    var n = parseInt(p[1], 10);
+    var v = parseInt(p[2], 10);
+    if (p[0] === 'op') return { sec: 'iscript', mode: 'ops', isc: [{ k: 'op', op: n }] };
+    var st = [{ k: 'script', s: n }];
+    if (p[0] === 'anim') st.push({ k: 'anim', s: n, a: v });
+    else if (p[0] === 'at') st.push({ k: 'at', s: n, o: v });
+    return { sec: 'iscript', mode: 'scripts', isc: st };
+  }
+
   // A jump position: the animation it starts (lowest number) or +0x…; outside the view it opens there
   function iscJumpHtml(s, t, inView) {
     var at = iscSlotAt(s);
     var label = at.has(t) ? iscAnimName(at.get(t)[0]) : iscPos(t);
     if (inView[t] || !state.iscCode.has(t)) return esc(label);
     return at.has(t)
-      ? '<button type="button" class="isc-jump" data-isc-anim="' + at.get(t)[0] + '">' + esc(label) + '</button>'
-      : '<button type="button" class="isc-jump" data-isc-at="' + t + '">' + esc(label) + '</button>';
+      ? '<button type="button" class="isc-jump" data-isc-go="anim:' + s.id + ':' + at.get(t)[0] + '">' + esc(label) + '</button>'
+      : '<button type="button" class="isc-jump" data-isc-go="at:' + s.id + ':' + t + '">' + esc(label) + '</button>';
   }
 
   function iscLineHtml(s, c, inView) {
@@ -7775,7 +8096,7 @@
         if (nm) names.push(datNameHtml(nm));
       });
     });
-    return '<button type="button" class="isc-op mono" data-isc-op="' + op.code + '">' + esc(op.name) + '</button>' +
+    return '<button type="button" class="isc-op mono" data-isc-go="op:' + op.code + '">' + esc(op.name) + '</button>' +
       (parts.length ? ' <span class="isc-args mono">' + parts.filter(Boolean).join(' ') + '</span>' : '') +
       (names.length ? ' <span class="isc-ref">' + names.join(' · ') + '</span>' : '');
   }
@@ -7886,9 +8207,9 @@
     s.slots.forEach(function (p, a) {
       if (!p) return;
       rows +=
-        '<button type="button" class="isc-row" data-isc-anim="' + a + '">' +
+        '<button type="button" class="isc-row" data-isc-go="anim:' + s.id + ':' + a + '">' +
           '<span class="isc-row-name">' + esc(iscAnimName(a)) + '</span>' +
-          '<span class="isc-row-meta mono">' + iscView(s, p).main + '줄</span><span class="isc-row-go">›</span>' +
+          '<span class="isc-row-meta mono">' + iscView(s, p).main + '줄</span>' +
         '</button>';
     });
     var html = rows
@@ -7903,8 +8224,8 @@
             s.images.map(function (i) {
               return (
                 '<tr><td class="trg-arg-name">images</td><td class="dat-val">' +
-                  '<button type="button" class="trg-val-link dat-link" data-isc-img="' + i + '">' +
-                    '<span class="dat-ln mono">' + i + '</span> ' + datNameHtml(datItemName(img, i)) + ' ›' +
+                  '<button type="button" class="trg-val-link dat-link" data-dat-go="images:' + i + '">' +
+                    '<span class="dat-ln mono">' + i + '</span> ' + datNameHtml(datItemName(img, i)) +
                   '</button>' +
                 '</td></tr>'
               );
@@ -7915,7 +8236,7 @@
     return html;
   }
 
-  function iscOpBody(op) {
+  function iscOpBody(op, more) {
     var html = op.does.length
       ? '<div class="detail-section"><div class="detail-sec-title">동작</div><div class="trg-card">' +
           op.does.map(function (t) { return '<p class="trg-p">' + chkText(t) + '</p>'; }).join('') +
@@ -7923,16 +8244,16 @@
       : '';
     var uses = iscUses().get(op.code) || [];
     if (!uses.length) return html;
-    var shown = state.isc.more ? uses : uses.slice(0, ISC_USE_PAGE);
+    var shown = more ? uses : uses.slice(0, ISC_USE_PAGE);
     return html +
       '<div class="detail-section">' +
         '<div class="detail-sec-title">쓰는 스크립트 ' + uses.length.toLocaleString() + '</div>' +
         '<div class="trg-card">' +
           shown.map(function (u) {
             return (
-              '<button type="button" class="isc-row" data-isc-pair="' + u[0] + ':' + u[1] + '">' +
+              '<button type="button" class="isc-row" data-isc-go="anim:' + u[0] + ':' + u[1] + '">' +
                 '<span class="isc-row-name">' + esc(iscScriptName(u[0])) + '</span>' +
-                '<span class="isc-row-meta mono">' + u[0] + ' · ' + esc(iscAnimName(u[1])) + '</span><span class="isc-row-go">›</span>' +
+                '<span class="isc-row-meta mono">' + u[0] + ' · ' + esc(iscAnimName(u[1])) + '</span>' +
               '</button>'
             );
           }).join('') +
@@ -7941,7 +8262,7 @@
       '</div>';
   }
 
-  function iscBody(e) {
+  function iscBody(e, more) {
     if (e.k === 'script') {
       var s0 = state.iscById.get(e.s);
       return s0 ? iscScriptBody(s0) : '';
@@ -7953,7 +8274,7 @@
       return s1 && start ? iscViewHtml(s1, start, frames) : '';
     }
     var op = state.iscOps[e.op];
-    return op ? iscOpBody(op) : '';
+    return op ? iscOpBody(op, more) : '';
   }
 
   function iscPanel() {
@@ -7973,7 +8294,7 @@
         }) +
         '<div class="trg-aside-body detail-body">' +
           secDetailTitleBlock(name, iscHeadSub(top)) +
-          iscBody(top) +
+          iscBody(top, state.isc.more) +
         '</div>' +
       '</aside>'
     );
@@ -7998,19 +8319,6 @@
     }
     var aside = split.querySelector('.isc-aside .trg-aside-body');
     if (aside) aside.scrollTop = 0;
-  }
-
-  function iscShow() {
-    iscRefreshPanel();
-    syncLayoutClasses();
-  }
-
-  // +1 with an entry: one screen deeper; -1: one screen back
-  function iscStep(dir, entry) {
-    state.isc.more = false;
-    if (dir > 0) state.isc.stack.push(entry);
-    else if (state.isc.stack.length > 1) state.isc.stack.pop();
-    iscShow();
   }
 
   function iscRulesHtml() {
@@ -8116,42 +8424,6 @@
     return '<div class="trg-split' + (panel ? ' has-detail' : '') + '"><div class="trg-main">' + listHtml + '</div>' + panel + '</div>';
   }
 
-  function iscContextScript() {
-    for (var k = state.isc.stack.length - 1; k >= 0; k--) {
-      if (state.isc.stack[k].s !== undefined) return state.isc.stack[k].s;
-    }
-    return null;
-  }
-
-  // Clicks inside the detail (PC panel or phone sheet); true when handled
-  function iscDetailClick(e) {
-    var el = e.target.closest('[data-isc-anim], [data-isc-at], [data-isc-op], [data-isc-pair], [data-isc-more], [data-isc-img]');
-    if (!el) return false;
-    if (el.hasAttribute('data-isc-more')) {
-      state.isc.more = true;
-      iscShow(el);
-      return true;
-    }
-    if (el.hasAttribute('data-isc-img')) {
-      xsecGo({ sec: 'dat', dat: [{ t: 'images', i: parseInt(el.getAttribute('data-isc-img'), 10) }] }, el);
-      return true;
-    }
-    if (el.hasAttribute('data-isc-op')) {
-      iscStep(1, { k: 'op', op: parseInt(el.getAttribute('data-isc-op'), 10) }, el);
-      return true;
-    }
-    if (el.hasAttribute('data-isc-pair')) {
-      var pr = el.getAttribute('data-isc-pair').split(':');
-      iscStep(1, { k: 'anim', s: parseInt(pr[0], 10), a: parseInt(pr[1], 10) }, el);
-      return true;
-    }
-    var s = iscContextScript();
-    if (s === null) return true;
-    if (el.hasAttribute('data-isc-anim')) iscStep(1, { k: 'anim', s: s, a: parseInt(el.getAttribute('data-isc-anim'), 10) }, el);
-    else iscStep(1, { k: 'at', s: s, o: parseInt(el.getAttribute('data-isc-at'), 10) }, el);
-    return true;
-  }
-
   // Clicks inside the Iscript pane; true when handled
   function iscHandleClick(e) {
     var modeBtn = e.target.closest('[data-isc-mode]');
@@ -8164,15 +8436,14 @@
       return true;
     }
     if (e.target.closest('[data-isc-back]')) {
-      iscStep(-1);
+      panelStep('iscript');
       return true;
     }
-    var rowLink = e.target.closest('[data-trg-row]');
-    if (rowLink) {
-      trgOpenDictRow(rowLink.getAttribute('data-trg-row'), rowLink);
+    if (e.target.closest('[data-isc-more]')) {
+      state.isc.more = true;
+      panelDraw('iscript', e.target.closest('.trg-aside-body').scrollTop);
       return true;
     }
-    if (iscDetailClick(e)) return true;
     var row = e.target.closest('[data-isc-script], [data-isc-opl]');
     if (row) {
       secOpenItem('iscript', [row.hasAttribute('data-isc-script')
@@ -9485,10 +9756,10 @@
       var datT = state.datTables.get(datTo.t);
       var datC = datT && datTo.col ? datT._col[datTo.col] : null;
       var datAttr = datColCanModal(datT, datC) ? 'data-open-dat-col' : 'data-goto-dat';
-      html.push('<div class="detail-section detail-actions"><button type="button" class="compact-btn" ' + datAttr + '="' + esc(datTo.t + ':' + datTo.col) + '">DAT에서 보기 ›</button></div>');
+      html.push('<div class="detail-section detail-actions"><button type="button" class="compact-btn" ' + datAttr + '="' + esc(datTo.t + ':' + datTo.col) + '">DAT에서 보기</button></div>');
     }
     if (row.sg === 'CUnit' && (row._offset === 0x4D || row._offset === 0xA6)) {
-      html.push('<div class="detail-section detail-actions"><button type="button" class="compact-btn" data-goto-dat="orders:">orders.dat 오더 목록 ›</button></div>');
+      html.push('<div class="detail-section detail-actions">' + xsecLink({ sec: 'dat', table: 'orders', dat: [] }, 'compact-btn', 'orders.dat 오더 목록 ›') + '</div>');
     }
     if (row.a && topicLinks('eud:0x' + row.a.toUpperCase())) {
       html.push('<div class="detail-section detail-actions">' + topicLinks('eud:0x' + row.a.toUpperCase()) + '</div>');
@@ -9773,7 +10044,7 @@
     var o = opts || {};
     els.commonModalDialog.classList.remove('u-modal-md', 'u-modal-lg', 'u-modal-xl', 'u-modal-tall', 'topic-modal', 'dl-modal', 'gs-modal', 'keys-modal');
     els.commonModalDialog.classList.remove('dat-col-modal');
-    els.commonModalDialog.classList.remove('dict-win');
+    els.commonModalDialog.classList.remove('dict-win', 'item-win', 'cols-modal');
     els.commonModalDialog.removeAttribute('data-tr-sec');
     els.commonModalTitle.removeAttribute('data-tr-sec');
     els.commonModalBack.removeAttribute('data-tr-sec');
@@ -9785,8 +10056,8 @@
     // tall: fixed height so screens stepped inside one modal do not jump in size
     if (o.tall) els.commonModalDialog.classList.add('u-modal-tall');
 
-    // v3.29 dictionary window: a new screen joins the line as a step (the screen it leaves keeps its title for the back
-    // line); a screen without a back line of its own gets the line's
+    // v3.29 the window's line: a new screen joins it as a step (the screen it leaves keeps its title for the back line and
+    // the place it was read to); a screen without a back line of its own gets the line's
     var w = state.dwin;
     var back = o.back;
     var onBack = o.onBack;
@@ -9795,13 +10066,16 @@
       if (w.next) {
         if (w.line.length) {
           w.line[w.line.length - 1].title = els.commonModalTitle.textContent;
+          w.line[w.line.length - 1].y = els.commonModalBody.scrollTop;
           lineStep = true;
         }
+        w.next.from = o.from;
         w.line.push(w.next);
         w.next = null;
       }
       if (!back && w.line.length > 1) {
-        back = w.line[w.line.length - 2].title;
+        var last = w.line[w.line.length - 2];
+        back = (last.from && last.title === o.title ? last.from + ' · ' : '') + last.title;  // Marine of images, of Iscript
         onBack = dwinBack;
       }
     }
@@ -10883,19 +11157,20 @@
         if (e.target === els.commonModal) closeCommonModal();
       });
       els.commonModalBody.addEventListener('click', function (e) {
-        // v3.29 dictionary window: the row's own buttons and related rows step inside the window
+        // v3.29 the row's own buttons and related rows, v3.34 every item link: the window's next step
         if (state.dwin && detailContentClick(e)) return;
-        // Topic / dictionary window: address link opens dictionary row detail
-        var trgRow = e.target.closest('[data-trg-row]');
-        if (trgRow) {
-          if (state.dwin) openDictModal(trgRow.getAttribute('data-trg-row'), trgRow);
-          else trgOpenDictRow(trgRow.getAttribute('data-trg-row'), trgRow);
+        var link = e.target.closest(ITEM_LINK);
+        if (link) {
+          openLink(link);
           return;
         }
-        // Triggers mobile value-list sheet: AI script row opens that script in AI Script
-        var trgAi = e.target.closest('[data-trg-ai]');
-        if (trgAi) {
-          trgOpenAi(trgAi);
+        var argBtn = e.target.closest('[data-trg-arg]');
+        if (argBtn) {
+          trgOpenArg(argBtn);
+          return;
+        }
+        if (e.target.closest('[data-isc-more], [data-ai-more]')) {
+          state.winMore();
           return;
         }
         // Button modal: a set row / function address steps one screen deeper inside the same modal
@@ -11083,6 +11358,21 @@
       renderSection(getSection(secId));
     });
 
+    els.commonModalBody.addEventListener('change', function (e) {
+      if (e.target.matches('[data-dat-pick], [data-dat-pick-group]')) datPickChange(e.target);
+    });
+    els.commonModalBody.addEventListener('click', function (e) {
+      var only = e.target.closest('[data-dat-pick-only]');
+      if (!only) return;
+      datSetCols(datCurrent().groups[parseInt(only.getAttribute('data-dat-pick-only'), 10)][1].slice());
+      closeCommonModal();
+    });
+    els.commonModalFooter.addEventListener('click', function (e) {
+      if (!e.target.closest('[data-dat-pick-none]')) return;
+      datSetCols([]);
+      datPickSync();
+    });
+
     document.addEventListener('click', function (e) {
       var clearBtn = e.target && e.target.closest ? e.target.closest('[data-section-clear]') : null;
       if (!clearBtn) return;
@@ -11121,6 +11411,11 @@
         secNavigateDetail(sec.id, 1);
         return;
       }
+      var link = e.target.closest(ITEM_LINK);
+      if (link) {
+        openLink(link);
+        return;
+      }
       if (sec.id === 'triggers' && trgHandleClick(e)) return;
       if (sec.id === 'dat' && datHandleClick(e)) return;
       if (sec.id === 'tbl' && tblHandleClick(e)) return;
@@ -11129,7 +11424,7 @@
       if (sec.id === 'ai' && aiHandleClick(e)) return;
       var topBtn = e.target.closest('[data-scroll-top]');
       if (topBtn) {
-        window.scrollTo({ top: 0, behavior: 'smooth' });
+        (datBox() || window).scrollTo({ top: 0, behavior: 'smooth' });
         return;
       }
       var copyBtn = e.target.closest('[data-copy]');
@@ -11226,7 +11521,7 @@
       els.mobileScrollTopBtn.addEventListener('click', scrollPageToTop);
     }
 
-    window.addEventListener('scroll', syncScrollTopBtn, { passive: true });
+    window.addEventListener('scroll', syncScrollTopBtn, { passive: true, capture: true });
 
     // Full Keyboard-First Lookup Loop + Accessibility
     document.addEventListener('keydown', function (e) {
@@ -11620,9 +11915,7 @@
     els.workspace = $('workspace');
     els.controlsBar = $('controls-bar');
     els.dictXsecBack = $('dict-xsec-back');
-    els.engineVersion = $('engine-version');
     els.editionBadge = $('edition-badge');
-    els.sidebarEngineVersion = $('sidebar-engine-version');
     els.brandReset = $('brand-reset');
     els.desktopSidebarToggle = $('desktop-sidebar-toggle');
     els.legendToggle = $('legend-toggle');
@@ -11667,7 +11960,6 @@
     els.mobileCtxInfoBtn = $('mobile-ctx-info-btn');
     els.mobileCtxDrawer = $('mobile-ctx-drawer');
     els.mobileSortBtn = $('mobile-sort-btn');
-    els.mobileVersionShort = $('mobile-version-short');
 
     els.scopeSheet = $('scope-sheet');
     els.scopeSheetClose = $('scope-sheet-close');
@@ -11751,15 +12043,6 @@
 
   function updateStaticLabelsFromStats() {
     syncSearchPlaceholder();
-    if (!state.data) return;
-    if (state.data.engine) {
-      els.engineVersion.textContent = state.data.engine;
-      if (els.sidebarEngineVersion) els.sidebarEngineVersion.textContent = state.data.engine;
-      if (els.mobileVersionShort) {
-        var vm = /\d+\.\d+\.\d+/.exec(state.data.engine);
-        els.mobileVersionShort.textContent = vm ? vm[0] : '1.23.10';
-      }
-    }
   }
 
   function boot() {
