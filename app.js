@@ -5555,16 +5555,6 @@
           '</div>' + engEvidence(s) +
         '</section>';
     });
-    var refs = engRefs(doc);
-    if (refs.length) {
-      html += '<section class="eng-scene"><h3 class="eng-scene-title">나온 주소</h3><div class="trg-card eng-refs">' +
-        refs.map(function (id) {
-          var r = state.rowById.get(id);
-          var off = r.sg && r._offset !== undefined && /^c[a-z]+-/.test(id) ? r.sg + '+0x' + ('0' + r._offset.toString(16).toUpperCase()).slice(-Math.max(2, r._offset.toString(16).length)) : '0x' + r.a.toUpperCase();
-          return '<button type="button" class="isc-row eng-ref" data-eng-row="' + esc(id) + '"><span class="mono eng-ref-a">' + esc(off) + '</span>' +
-            '<span class="eng-ref-n">' + esc(r.n) + '</span><span class="eng-ref-ko">' + esc(r.ko || '') + '</span></button>';
-        }).join('') + '</div></section>';
-    }
     return html + '</article>';
   }
 
@@ -6924,12 +6914,90 @@
     }, { passive: true });
   }
 
-  /* The rock check (scene check|dolmen): pick a unit, and see what each request for an animation meets in the Iscript of its
-     main image. The way there: units -> flingy -> sprites -> images -> Iscript. A script's list is filled up with one 0 to an
-     even number of slots; in the original scripts a list that is not filled up ends in a used slot, so a 0 at the end is no slot. */
+  /* The pair check (scene check|dolmen): pick a unit, or another image or Iscript for it, and see what each request for an animation
+     meets. The way there: units -> flingy -> sprites -> images -> Iscript. A script's list is filled up with one 0 to an even number
+     of slots; in the original scripts a list that is not filled up ends in a used slot, so a 0 at the end is no slot, but a request
+     for it still finds that 0. */
+
+  /* What a script does from one offset on as a unit's main image: whether it reaches `end`, and the largest frame it picks (`frame` as
+     written, `faced` with the direction added). Both ways of a jump are followed but two: a main image never takes pwrupcondjmp, and
+     randcondjmp 255 always jumps. The unit's facing counts as 16 until setfldirect names it. */
+  function engPairRun(start, turns) {
+    var memo = state.eng.runs || (state.eng.runs = {});
+    var key = (turns ? 't' : '') + start;
+    if (memo[key]) return memo[key];
+    var run = memo[key] = { end: false, frame: 0, faced: 0, tiles: [], sets: [] };
+    var side = function (face) {
+      if (!turns) return 0;
+      if (face < 0) return 16;
+      var q = (face + 4) >> 3;
+      return q > 16 ? 32 - q : q;
+    };
+    var seen = {};
+    var todo = [[start, 0, 0, -1]];  // offset, where `return` goes, base frame (-1: past the list or by tileset), facing 0~255 (-1: not known)
+    while (todo.length) {
+      var at = todo.pop();
+      var c = state.iscCode.get(at[0]);
+      if (seen[at] || !c) continue;
+      seen[at] = true;
+      var op = state.iscOps[c[1]].name;
+      var next = at[0] + iscSize(c);
+      var back = at[1];
+      var base = at[2];
+      var faces = [at[3]];
+      var turn = function (by) { return at[3] < 0 ? -1 : (at[3] + 8 * by) & 255; };
+      if (op === 'end') { run.end = true; continue; }
+      if (op === 'goto') next = c[2];
+      else if (op === 'call') { back = next; next = c[2]; }
+      else if (op === 'return') next = back;
+      else if (op === 'playfram' || op === 'engframe') base = c[2];
+      else if (op === 'playframtile') { run.tiles.push([c[2], side(at[3])]); base = -1; }
+      else if (op === 'engset' && c[2]) { run.sets.push([Math.max(base, 0), c[2]]); base = -1; }
+      else if (op === 'setfldirect') faces = [(8 * c[2]) & 255];
+      else if (op === 'turnccwise') faces = [turn(-c[2])];
+      else if (op === 'turncwise') faces = [turn(c[2])];
+      else if (op === 'turnrand') faces = [turn(-c[2]), turn(c[2])];
+      else if (op === 'turn1cwise') faces = [at[3], turn(1)];
+      else if (/condjmp$/.test(op) && op !== 'pwrupcondjmp') {
+        todo.push([c[c.length - 1], back, base, at[3]]);
+        if (op === 'randcondjmp' && c[2] === 255) continue;
+      }
+      faces.forEach(function (face) {
+        if (base >= 0) {
+          run.frame = Math.max(run.frame, base);
+          run.faced = Math.max(run.faced, base + side(face));
+        }
+        todo.push([next, back, base, face]);
+      });
+    }
+    return run;
+  }
+
+  // What animation n meets when this script runs on this image: { kind, and the number its reason names }
+  function engPairMeets(image, script, n) {
+    var get = function (col) { return datRaw(state.datTables.get('images')._col[col], image) & 1; };
+    var slots = state.iscById.get(script).slots;
+    var count = slots.length - (slots[slots.length - 1] ? 0 : 1);
+    if (n > 1 && !get('usesFullIscript')) return { kind: 'skip' };
+    if (n >= slots.length) return { kind: 'far', count: count };
+    if (!slots[n]) return { kind: 'rock', at: 0 };
+    var run = engPairRun(slots[n], get('hasDirections'));
+    if (n === 1 && !run.end) return { kind: 'stay', at: slots[n] };
+    if (n !== 1 && run.end) return { kind: 'gone', at: slots[n] };
+    var frames = state.iscData.imageFrames[image];
+    var plain = [run.frame].concat(run.sets.map(function (s) { return s[0] + s[1] * frames; }));
+    // playframtile keeps the picture when its number with the tileset (0~7) is past the last frame; the direction comes on top
+    var faced = [run.faced].concat(run.tiles.map(function (t) { return t[0] < frames ? Math.min(t[0] + 7, frames - 1) + t[1] : 0; }));
+    var most = Math.max.apply(null, plain);
+    var turned = most < frames;
+    if (turned) most = Math.max.apply(null, faced);
+    return most < frames ? { kind: 'play', at: slots[n] } : { kind: 'hidden', at: slots[n], frames: frames, most: most, turned: turned };
+  }
+
   function engDrawDolmen(canvas, fig, k, animate) {
     // what happens, the animations it asks for (attacks: the first shot, then the next ones), a short note
     var ASKS = [
+      ['생성', [0], '만들어질 때'],
       ['걷기', [11], '움직이기 시작할 때'],
       ['비비다 멈춤', [12], '도착해서 멈출 때도'],
       ['지상 공격', [2, 5], '첫 발 2, 다음 발 5'],
@@ -6937,56 +7005,78 @@
       ['죽음', [1], ''],
       ['건물 완성', [16], '건물만']
     ];
+    // the worst first: of the two animations of an attack the worse is shown
+    var KINDS = {
+      gone: ['사라짐', 'die', function () { return engTr('end에 닿아 그림이 없어짐'); }],
+      rock: ['바위', 'die', function (m, n) { return engTr(n === 1 ? '칸의 값이 0, 유닛 칸도 안 돌아옴' : '칸의 값이 0'); }],
+      stay: ['안 끝남', 'die', function () { return engTr('end가 없어 유닛 칸이 안 돌아옴'); }],
+      far: ['알 수 없음', 'hide', function (m, n) { return engTr('목록은 {a}칸인데 {b}번을 요청', { a: m.count, b: n }); }],
+      hidden: ['안 보임', 'hide', function (m) { return engTr(m.turned ? '그림은 {a}장인데 방향을 더해 {b}번까지 고름' : '그림은 {a}장인데 {b}번까지 고름', { a: m.frames, b: m.most }); }],
+      skip: ['무시', 'free', function () { return engTr('전체 스크립트가 0이라 안 받음'); }],
+      play: ['있음', 'use']
+    };
     var ROCK = '<svg class="eng-d-rock" viewBox="0 0 16 12" aria-hidden="true"><path d="M1 3.6 3.2 1h9.6L15 3.6 14 5H2zM3.8 6h2.6v5.2H3.8zM9.6 6h2.6v5.2H9.6z"/></svg>';
     var units = state.datTables.get('units');
+    var images = state.datTables.get('images');
     var get = function (table, col, i) { return datRaw(state.datTables.get(table)._col[col], i); };
+    var ownImage = function (unit) { return get('sprites', 'image', get('flingy', 'sprite', get('units', 'flingy', unit))); };
+    var ownScript = function (image) { return get('images', 'iscript', image); };
+    var part = function (name) { return canvas.querySelector('[data-eng-d="' + name + '"]'); };
 
-    var paint = function () {
-      var u = state.eng.unit;
-      var image = get('sprites', 'image', get('flingy', 'sprite', get('units', 'flingy', u)));
-      var full = get('images', 'usesFullIscript', image) & 1;
-      var script = state.iscById.get(get('images', 'iscript', image));
-      var count = script.slots.length - (script.slots[script.slots.length - 1] ? 0 : 1);
-      var kindOf = function (n) {
-        if (!full && n > 1) return 'skip';
-        if (n >= count) return 'far';
-        return script.slots[n] ? 'play' : 'rock';
-      };
-      var WORDS = { rock: ['바위', 'die'], far: ['알 수 없음', 'hide'], skip: ['무시', 'free'], play: ['있음', 'use'] };
-      var val = function (name, addr, html) {
-        return '<div class="eng-val"><span class="eng-val-n">' + esc(engTr(name)) + '</span><span class="eng-val-a">' + engText(addr) + '</span><div class="eng-c">' + html + '</div></div>';
-      };
-      canvas.querySelector('.eng-d-name').textContent = datItemName(units, u);
-      canvas.querySelector('.eng-vals').innerHTML =
-        val('주 이미지', '0x666160', '<button type="button" class="eng-d-go" data-dat-go="images:' + image + '">' + image + '</button>') +
-        val('전체 스크립트', '0x66D4D8', String(full)) +
-        val('Iscript', '0x66EC48', '<button type="button" class="eng-d-go" data-isc-go="script:' + script.id + '">' + script.id + '</button>') +
-        val('동작 칸 수', '', String(count));
-      canvas.querySelector('.eng-d-rows').innerHTML = '<div class="eng-d-row is-top">' + ['요청하는 동작', '칸의 값', '결과'].map(function (t) { return '<span>' + esc(engTr(t)) + '</span>'; }).join('') + '</div>' + ASKS.filter(function (a) {
-        return a[1][0] !== 16 || get('units', 'traitFlags', u) & 1;
-      }).map(function (a) {
-        var kinds = a[1].map(kindOf);
-        // two animations of one attack: the worse of the two
-        var kind = Object.keys(WORDS).filter(function (w) { return kinds.indexOf(w) !== -1; })[0];
-        var at = a[1].map(function (n, i) { return kinds[i] === 'play' ? iscPos(script.slots[n]) : kinds[i] === 'rock' ? '0' : ''; });
-        if (at[0] === at[1]) at.pop();
-        return '<div class="eng-d-row"><div class="eng-d-ask"><b>' + esc(engTr(a[0])) + '</b><span class="eng-d-no">' + a[1].join(' · ') + '</span>' + (a[2] ? '<small>' + esc(engTr(a[2])) + '</small>' : '') + '</div>' +
-          '<span class="eng-d-at mono">' + at.filter(Boolean).join('<br>') + '</span>' +
-          '<div class="eng-c is-' + WORDS[kind][1] + '"><span>' + (kind === 'rock' ? ROCK : '') + esc(engTr(WORDS[kind][0])) + '</span></div></div>';
-      }).join('');
+    // a unit brings its own image and Iscript, an image its own Iscript
+    var choose = function (what, id) {
+      var p = state.eng.pair || (state.eng.pair = {});
+      p[what] = id;
+      if (what === 'unit') p.image = ownImage(id);
+      if (what !== 'script') p.script = ownScript(p.image);
     };
 
-    var pick = function (button) {
+    var paint = function () {
+      var p = state.eng.pair;
+      var own = { image: ownImage(p.unit), script: ownScript(p.image) };
+      part('unit').firstChild.textContent = datItemName(units, p.unit);
+      part('reset').hidden = p.image === own.image && p.script === own.script;
+      ['image', 'script'].forEach(function (what) {
+        part(what).firstChild.textContent = p[what];
+        part(what).classList.toggle('is-new', p[what] !== own[what]);
+        part(what + '-own').textContent = p[what] === own[what] ? '' : engTr('원래 {n}', { n: own[what] });
+      });
+      part('image-link').innerHTML = '<button type="button" class="eng-d-go" data-dat-go="images:' + p.image + '" data-tr-skip>' + datNameHtml(datItemName(images, p.image)) + '</button>';
+      part('script-link').innerHTML = '<button type="button" class="eng-d-go" data-isc-go="script:' + p.script + '" data-tr-skip>' + datNameHtml(iscScriptName(p.script)) + '</button>';
+      part('full').textContent = get('images', 'usesFullIscript', p.image) & 1;
+      part('frames').textContent = state.iscData.imageFrames[p.image];
+
+      var bad = 0;
+      var rows = ASKS.filter(function (a) {
+        return a[1][0] !== 16 || get('units', 'traitFlags', p.unit) & 1;
+      }).map(function (a) {
+        var met = a[1].map(function (n) { return engPairMeets(p.image, p.script, n); });
+        var kind = Object.keys(KINDS).filter(function (w) { return met.some(function (m) { return m.kind === w; }); })[0];
+        var i = met.findIndex(function (m) { return m.kind === kind; });
+        var why = KINDS[kind][2] ? KINDS[kind][2](met[i], a[1][i]) : engTr(a[2]);
+        var at = met.map(function (m) { return m.at ? iscPos(m.at) : m.at === 0 ? '0' : ''; });
+        if (at[0] === at[1]) at.pop();
+        if (kind !== 'play') bad++;
+        return '<div class="eng-d-row"><div class="eng-d-ask"><b>' + esc(engTr(a[0])) + '</b><span class="eng-d-no">' + a[1].join(' · ') + '</span>' + (why ? '<small>' + esc(why) + '</small>' : '') + '</div>' +
+          '<span class="eng-d-at mono">' + at.filter(Boolean).join('<br>') + '</span>' +
+          '<div class="eng-c is-' + KINDS[kind][1] + '"><span>' + (kind === 'rock' ? ROCK : '') + esc(engTr(KINDS[kind][0])) + '</span></div></div>';
+      });
+      part('rows').innerHTML = '<div class="eng-d-row is-top">' + ['요청하는 동작', '칸의 값', '결과'].map(function (t) { return '<span>' + esc(engTr(t)) + '</span>'; }).join('') + '</div>' + rows.join('');
+      part('sum').textContent = bad ? engTr('요청받으면 탈 나는 행동 {n}', { n: bad }) : engTr('탈 없음');
+      part('sum').className = 'eng-d-sum' + (bad ? '' : ' is-fine');
+    };
+
+    var pick = function (what, title, all, button) {
       var list = function (q) {
         var words = q.toLowerCase().split(/\s+/).filter(Boolean);
-        var rows = units.names.map(function (name, i) {
-          var hit = words.every(function (w) { return /^\d+$/.test(w) ? Number(w) === i : name.toLowerCase().indexOf(w) !== -1; });
-          return hit ? '<button type="button" class="trg-vrow trg-vlink' + (i === state.eng.unit ? ' is-on' : '') + '" data-eng-unit="' + i + '"><span class="trg-vno mono">' + i + '</span><span class="trg-vname" data-tr-skip>' + esc(name) + '</span></button>' : '';
+        var rows = all.map(function (x) {
+          var hit = words.every(function (w) { return /^\d+$/.test(w) ? Number(w) === x[0] : x[1].toLowerCase().indexOf(w) !== -1; });
+          return hit ? '<button type="button" class="trg-vrow trg-vlink' + (x[0] === state.eng.pair[what] ? ' is-on' : '') + '" data-eng-pick="' + x[0] + '"><span class="trg-vno mono">' + x[0] + '</span><span class="trg-vname" data-tr-skip>' + esc(x[1]) + '</span></button>' : '';
         }).join('');
         return rows ? '<div class="trg-card trg-vlist">' + rows + '</div>' : '<div class="u-modal-empty">일치 없음</div>';
       };
       openModal({
-        title: engTr('유닛'),
+        title: engTr(title),
         toolbar: '<input type="search" class="u-modal-search" placeholder="번호 · 이름 검색" aria-label="번호 · 이름 검색" autocomplete="off" spellcheck="false">',
         body: list(''),
         size: 'md',
@@ -6997,10 +7087,10 @@
             if (html) { body.innerHTML = html; body.scrollTop = 0; }
             var rows = body.querySelector('.trg-vlist');
             if (rows) rows.onclick = function (e) {
-              var row = e.target.closest('[data-eng-unit]');
+              var row = e.target.closest('[data-eng-pick]');
               if (!row) return;
               rows.onclick = null;  // a second click while the window closes would step back once more
-              state.eng.unit = Number(row.getAttribute('data-eng-unit'));
+              choose(what, Number(row.getAttribute('data-eng-pick')));
               paint();
               requestCloseOverlay('common');
             };
@@ -7013,11 +7103,30 @@
       });
     };
 
-    if (state.eng.unit === undefined) state.eng.unit = 162;
+    if (!state.eng.pair) choose('unit', 162);
     if (!canvas.querySelector('.eng-d-pick')) {
-      canvas.innerHTML = '<button type="button" class="compact-btn eng-d-pick" aria-haspopup="dialog" aria-controls="common-modal"><span class="eng-d-name" data-tr-skip></span><span class="scope-caret" aria-hidden="true">▾</span></button>' +
-        '<div class="eng-vals"></div><div class="eng-d-rows"></div>';
-      canvas.querySelector('.eng-d-pick').onclick = function (e) { pick(e.currentTarget); };
+      // drawn once: the buttons stay, so the focus comes back to the one that opened the window
+      var opens = function (what, cls) { return '<button type="button" class="' + cls + '" data-eng-d="' + what + '" aria-haspopup="dialog" aria-controls="common-modal"><span data-tr-skip></span><span class="scope-caret" aria-hidden="true">▾</span></button>'; };
+      var val = function (name, addr, box, more) {
+        return '<div class="eng-val"><div><span class="eng-val-n">' + esc(engTr(name)) + '</span><span class="eng-val-a">' + engText(addr) + '</span></div>' + box + '<div class="eng-d-under">' + (more || '') + '</div></div>';
+      };
+      var under = function (what) { return '<span data-eng-d="' + what + '-link"></span><small data-eng-d="' + what + '-own"></small>'; };
+      canvas.innerHTML = '<div class="eng-d-top">' + opens('unit', 'compact-btn eng-d-pick') + '<button type="button" class="compact-btn" data-eng-d="reset">' + esc(engTr('되돌리기')) + '</button></div>' +
+        '<div class="eng-vals">' +
+          val('주 이미지', '0x666160', opens('image', 'eng-c eng-d-set'), under('image')) +
+          val('Iscript', '0x66EC48', opens('script', 'eng-c eng-d-set'), under('script')) +
+          val('전체 스크립트', '0x66D4D8', '<div class="eng-c" data-eng-d="full"></div>') +
+          val('그림 장수', '', '<div class="eng-c" data-eng-d="frames"></div>') +
+        '</div><div data-eng-d="sum"></div><div class="eng-d-rows" data-eng-d="rows"></div>';
+      var named = function (t) { return t.names.map(function (name, i) { return [i, name]; }); };
+      part('unit').onclick = function () { pick('unit', '유닛', named(units), part('unit')); };
+      part('image').onclick = function () { pick('image', '주 이미지', named(images), part('image')); };
+      part('script').onclick = function () { pick('script', 'Iscript', state.iscScripts.map(function (s) { return [s.id, iscScriptName(s.id)]; }), part('script')); };
+      part('reset').onclick = function () {
+        choose('unit', state.eng.pair.unit);
+        paint();
+        part('unit').focus();  // the button is gone
+      };
     }
     paint();
   }
