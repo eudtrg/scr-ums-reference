@@ -1485,9 +1485,19 @@ body[data-section="download"] #legend-toggle {
 }
 
 .sidebar-footer {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
   padding: 10px 12px calc(10px + env(safe-area-inset-bottom));
   border-top: 1px solid var(--border);
   flex-shrink: 0;
+}
+
+.sidebar-credit {
+  font-size: var(--fs-xs);
+  line-height: var(--lh-normal);
+  color: var(--text-muted);
 }
 
 .nav-section {
@@ -4259,6 +4269,13 @@ span.isc-op {
   padding: 16px 20px;
 }
 
+.dl-credit {
+  margin: 0;
+  font-size: var(--fs-sm);
+  line-height: var(--lh-normal);
+  color: var(--text-muted);
+}
+
 .dl-name {
   font-size: var(--fs-lg);
   font-weight: var(--fw-strong);
@@ -5641,9 +5658,8 @@ span.isc-op {
     flex-shrink: 0;
   }
 
-  .sidebar-footer.mobile-only {
-    display: flex;
-    align-items: center;
+  .sidebar-footer {
+    align-items: flex-start;
   }
 
   .topbar-left {

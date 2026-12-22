@@ -5249,6 +5249,7 @@
           '<div class="dl-sub mono">' + esc(dlSectionSummary()) + '</div>' +
           '<button type="button" class="dl-btn" data-dl-open>받기</button>' +
         '</div>' +
+        '<p class="dl-credit"><span>주소 이름 · 1.16.1 미지원 참고: </span><span data-tr-skip>EUDDB (FaRTy1billion)</span></p>' +
       '</div>'
     );
   }
