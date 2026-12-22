@@ -45,6 +45,7 @@
     { id: 'tbl', label: 'TBL', summary: tblSectionSummary, items: tblItems, match: tblMatch, render: tblRender, afterRender: tblAfterRender, noPaging: true, ownFilterOnly: true, filterLabel: '번호 · 글 검색' },
     { id: 'iscript', label: 'Iscript', summary: iscSectionSummary, items: iscItems, match: iscMatch, render: iscRender, sidebar: iscSidebar, noPaging: true, ownFilterOnly: true, filterLabel: '번호 · 이름 검색' },
     { id: 'ai', label: 'AI Script', summary: aiSectionSummary, items: aiItems, match: aiMatch, render: aiRender, sidebar: aiSidebar, noPaging: true, ownFilterOnly: true, filterLabel: '번호 · 이름 검색' },
+    { id: 'engine', label: 'Engine', summary: engSummary, items: engItems, render: engRender, afterRender: engAfterRender, sidebar: engSidebar, noPaging: true },
     { id: 'download', label: 'Download', summary: dlSectionSummary, items: dlItems, render: dlRender, noPaging: true }
   ];
 
@@ -161,7 +162,7 @@
         worker:   'Repair/Resource Timer (2B, +0xCC~+0xCD) — 수리·채취 타이머',
         resource: '',
         carrier:  '',
-        child:    'In Hangar (1B) — 격납고 안팎 상태 (1=안)',
+        child:    'Outside Hangar (1B) — 격납고 안팎 상태 (1=밖)',
         special:  ''
       }
     },
@@ -182,7 +183,7 @@
       rowIds: ['cunit-ce'],
       cols: {
         building: '',
-        worker:   'Is Carrying Something (1B) — 자원 운반 여부',
+        worker:   'Is Harvesting (1B) — 채취 중인지',
         resource: '',
         carrier:  '',
         child:    '',
@@ -231,7 +232,7 @@
       cols: {
         building: '↳ +0xD0 포인터/값 (4th B)',
         worker:   '↳ +0xD0 Harvest Target Unit (4th B)',
-        resource: 'Gatherer Queue Count (1B) — 채취 대기 일꾼 수',
+        resource: 'Is Being Harvested (1B) — 채취 중인 일꾼 유무',
         carrier:  '',
         child:    '',
         special:  '↳ +0xD0 고스트/파워업 (4th B)'
@@ -426,6 +427,7 @@
     isc: { mode: 'scripts', stack: [], compact: false, more: false },
     // AI Script: list toggle, detail stack ([{ k: 'script' | 'at' | 'op', i, o, op }]), long lists opened in full
     ai: { mode: 'scripts', stack: [], compact: false, more: false },
+    eng: { doc: '', y: 0, shut: {}, en: {}, ro: null, bound: false },  // v3.37: the open document, how far it was read, folded groups, documents in English
     aiData: {}, aiOps: [], aiScripts: [], aiByCode: {}, aiCode: [],
     iscData: {}, iscOps: [], iscScripts: [], iscById: new Map(), iscCode: new Map(), iscBands: {}, iscUse: null,
     chkSections: [],       // chk_text.txt sections in file order: { id, group, desc, size, skip, fields, read }
@@ -710,6 +712,7 @@
     }
     b.setAttribute('aria-pressed', I18N.lang === 'en' ? 'true' : 'false');
     datFit();  // the headers are the other language's now
+    engRelang();
   }
 
   // First visit: the browser's first language decides (ko... = Korean, else English); a choice made with the button stays
@@ -4437,6 +4440,7 @@
     state.sectionList[sec.id] = list;
     refs.body.innerHTML = sec.render(list.slice(0, limit), pq);
     var hideFilter = (sec.id === 'triggers' && state.trg.mode === 'layout') ||
+      sec.id === 'engine' ||
       (sec.id === 'iscript' && state.isc.mode === 'rules') ||
       (sec.id === 'ai' && state.ai.mode === 'rules');
     refs.count.textContent = hideFilter ? '' : list.length.toLocaleString() + '건';
@@ -4557,6 +4561,7 @@
         items: [['scripts', '스크립트', state.aiScripts.length], ['ops', '명령', state.aiOps.length], ['rules', '규칙']]
       };
     }
+    if (secId === 'engine') return engScope();
     return null;
   }
 
@@ -4614,6 +4619,7 @@
       var on = it[0] === cfg.cur;
       var cnt = it.length > 2 ? (typeof it[2] === 'number' ? it[2].toLocaleString() : esc(String(it[2]))) : '';
       return (
+        (cfg.heads && cfg.heads[it[0]] ? '<div class="eng-sheet-group">' + esc(cfg.heads[it[0]]) + '</div>' : '') +
         '<button type="button" class="section-sheet-item dat-sheet-item' + (on ? ' active' : '') + '" ' +
           'data-sec-scope-sec="' + esc(secId) + '" data-sec-scope-val="' + esc(it[0]) + '" ' + cfg.attr + '="' + esc(it[0]) + '"' +
           (on ? ' aria-current="true"' : '') + '>' +
@@ -4674,6 +4680,14 @@
       secSetSidebar('ai', function () {
         state.ai.mode = val;
         state.ai.stack = [];
+      }, opts);
+      return true;
+    }
+    if (secId === 'engine') {
+      if (!engData().docs[val] || val === state.eng.doc) return false;
+      secSetSidebar('engine', function () {
+        state.eng.doc = val;
+        state.eng.y = 0;
       }, opts);
       return true;
     }
@@ -4772,6 +4786,7 @@
     if (secId === 'triggers' && (state.trg.mode === 'layout' || state.trg.mode === 'topics')) return [];
     if (secId === 'iscript' && state.isc.mode === 'rules') return [];
     if (secId === 'ai' && state.ai.mode === 'rules') return [];
+    if (secId === 'engine') return [];  // a page to read: the arrow keys scroll it
     return (state.sectionList && state.sectionList[secId]) || [];
   }
 
@@ -4871,6 +4886,7 @@
     if (secId === 'tbl') return 'tbl';
     if (secId === 'iscript') return 'iscript-' + state.isc.mode;
     if (secId === 'ai') return 'ai-' + state.ai.mode;
+    if (secId === 'engine') return 'engine-' + state.eng.doc;
     return secId;
   }
 
@@ -4906,6 +4922,7 @@
       var sc = state.aiScripts[ae.i];
       return sc ? ('ai-scripts-' + sc.code) : secNavHash('ai');
     }
+    if (secId === 'engine') return secNavHash('engine');
     return secId;
   }
 
@@ -4995,6 +5012,7 @@
       }
       return { sec: 'ai', entry: null };
     }
+    if (raw.indexOf('engine-') === 0) return { sec: 'engine', doc: engData().docs[raw.slice(7)] ? raw.slice(7) : '' };
     return null;
   }
 
@@ -5272,10 +5290,13 @@
         (nextAi.length && (!curAi || curAi.k !== nextAi[0].k || curAi.i !== nextAi[0].i || curAi.op !== nextAi[0].op));
       if (aiDiff) { state.ai.stack = nextAi; state.ai.more = false; itemChanged = true; }
       hasItem = nextAi.length > 0;
+    } else if (secId === 'engine') {
+      if (p.doc && p.doc !== state.eng.doc) { state.eng.doc = p.doc; state.eng.y = 0; sideChanged = true; }
     }
 
     if (secChanged) {
       setSection(secId, { updateHash: false });
+      if (secId === 'engine') engKeepPlace(state.eng.y);
     } else if (sideChanged) {
       detachDetailOverlays();
       renderSection(getSection(secId));
@@ -5291,6 +5312,1714 @@
       secEnsureRowVisible(secId, selKey);
     }
     syncLayoutClasses();
+  }
+
+  /* v3.37 Engine section on the site: the documents of engine_text.txt (engineDocs) in the language of the screen, and the
+     full edition's evidence. The figures are the block after this one. en.json has one table per document (engine-pool: a
+     Korean word may read otherwise in another document) and the tab's common one (engine); a document is turned into English
+     as data before it is drawn, so every figure is laid out for the words it shows. */
+  // A step holds only what it changed: the rest is the step's before it
+  function engData() {
+    var d = state.data && state.data.engineDocs;
+    if (!d) return { groups: [], docs: {} };
+    if (!state.eng.doc) {
+      state.eng.doc = d.groups[0].docs[0];
+      Object.keys(d.docs).forEach(function (slug) {
+        d.docs[slug].scenes.forEach(function (s) {
+          var states = (s.fig && s.fig.states) || [];
+          for (var i = 1; i < states.length; i++) states[i] = Object.assign({}, states[i - 1], states[i]);
+        });
+      });
+    }
+    return d;
+  }
+
+  function engDoc() {
+    var doc = engData().docs[state.eng.doc] || null;
+    if (!doc || I18N.lang !== 'en' || !I18N.en) return doc;
+    if (!state.eng.en[doc.slug]) state.eng.en[doc.slug] = engEnglish(doc);
+    return state.eng.en[doc.slug];
+  }
+
+  // A text of the open document in the screen's language: its own table, the common one, a name of two parts (box/field) part by part
+  function engTr(ko, vals) {
+    var s = ko;
+    if (I18N.lang === 'en' && I18N.en && HANGUL.test(ko)) {
+      s = (I18N.en['engine-' + state.eng.doc] || {})[ko] || (I18N.en.engine || {})[ko] || ko;
+      var cut = s === ko ? ko.indexOf('/') : -1;
+      if (cut > 0) s = engTr(ko.slice(0, cut)) + '/' + engTr(ko.slice(cut + 1));
+    }
+    return tr(s, vals, 'engine');
+  }
+
+  // Every text of a document, names and what points at them alike (the evidence is the full edition's and stays as written)
+  function engEnglish(x) {
+    if (typeof x === 'string') return engTr(x);
+    if (Array.isArray(x)) return x.map(engEnglish);
+    if (!x || typeof x !== 'object') return x;
+    var out = {};
+    Object.keys(x).forEach(function (k) { out[engTr(k)] = k === 'src' ? x[k] : engEnglish(x[k]); });
+    return out;
+  }
+
+  // The language changed: the open document is drawn again, every figure at its step, the scene that was read in its place
+  function engRelang() {
+    var pane = state.section === 'engine' && state.sectionPanes ? state.sectionPanes.engine.pane : null;
+    if (!pane || !state.data) return;
+    var top = function (el) { return el.getBoundingClientRect().top; };
+    var steps = [].map.call(pane.querySelectorAll('[data-eng-scene]'), function (el) { return el.getAttribute('data-eng-at'); });
+    var read = [].filter.call(pane.querySelectorAll('.eng-scene'), function (el) { return top(el) <= 120; }).length - 1;
+    var was = read < 0 ? 0 : top(pane.querySelectorAll('.eng-scene')[read]);
+    renderSection(getSection('engine'));
+    pane.querySelectorAll('[data-eng-scene]').forEach(function (el, i) {
+      if (!steps[i]) return;
+      el.setAttribute('data-eng-at', steps[i]);
+      engDraw(el, engDoc().scenes[i], false);
+    });
+    if (read >= 0) window.scrollBy(0, top(pane.querySelectorAll('.eng-scene')[read]) - was);
+  }
+
+  // Full edition: where every sentence of a scene comes from, folded. src = [sentence, level, ledger numbers and engine places]
+  function engEvidence(scene) {
+    if (!state.isFull || !scene.src) return '';
+    return '<details class="internal-details eng-src" data-tr-skip><summary class="internal-summary">' + engData().levels[3] +
+        ' <span class="internal-cnt mono">(' + scene.src.length + ')</span></summary><div class="eng-src-list">' +
+      scene.src.map(function (s) {
+        return '<div class="eng-src-row"><span class="eng-src-l is-' + s[1] + '">' + esc(engData().levels[s[1]]) + '</span><span>' + esc(s[0]) + '</span><span class="eng-src-id mono">' + esc(s[2]) + '</span></div>';
+      }).join('') + '</div></details>';
+  }
+
+  /* Engine section: how the engine works, one document at a time (engine_text.txt). A document is a list of scenes, a
+     scene is one figure and its text. The figures are drawn here from the data, one function per kind; a figure with steps
+     redraws its state and lights what the step changed. Links open the dictionary window over the document. */
+  var ENG_KIND_FN = { chain: engDrawChain, cells: engDrawCells, strip: engDrawStrip, gate: engDrawGate, map: engDrawMap, calc: engDrawCalc, link: engDrawLink, grid: engDrawGrid, stack: engDrawStack, check: engDrawDolmen };
+  var ENG_SIZES = [
+    { nw: 92, nh: 46, gap: 52, chip: 90, cg: 34, ell: 28, tags: true },
+    { nw: 80, nh: 44, gap: 44, chip: 86, cg: 30, ell: 26, tags: true },
+    { nw: 66, nh: 42, gap: 38, chip: 80, cg: 24, ell: 22, tags: true },
+    { nw: 54, nh: 40, gap: 20, chip: 74, cg: 18, ell: 16, tags: false },
+    { nw: 46, nh: 40, gap: 17, chip: 70, cg: 15, ell: 12, tags: false }
+  ];
+
+  function engItems() {
+    var out = [];
+    engData().groups.forEach(function (g) { g.docs.forEach(function (s) { out.push(engData().docs[s]); }); });
+    return out;
+  }
+
+  function engSummary() {
+    return engTr('{n}편', { n: engItems().length });
+  }
+
+  function engScope() {
+    var heads = {};
+    var items = [];
+    engData().groups.forEach(function (g) {
+      g.docs.forEach(function (s, i) {
+        if (!i) heads[s] = g.title;
+        items.push([s, engData().docs[s].title]);
+      });
+    });
+    return { title: 'Engine', attr: 'data-eng-doc', cur: state.eng.doc, mono: false, items: items, heads: heads };
+  }
+
+  // A group's title folds its documents; all are open at first
+  function engSidebar() {
+    return engData().groups.map(function (g) {
+      var shut = Boolean(state.eng.shut[g.title]);
+      return '<button type="button" class="nav-section-title eng-side-group" data-eng-fold="' + esc(g.title) + '" aria-expanded="' + !shut + '">' +
+          '<span>' + esc(g.title) + '</span><span class="scope-caret" aria-hidden="true">▾</span></button>' +
+        (shut ? '' : sideItems(g.docs.map(function (s) { return [s, engData().docs[s].title]; }), 'data-eng-doc', state.eng.doc));
+    }).join('');
+  }
+
+  // The document on screen is always in sight in the list: its group open, the list scrolled to it
+  function engShowInSide(refs) {
+    var g = engData().groups.filter(function (x) { return x.docs.indexOf(state.eng.doc) !== -1; })[0];
+    if (g && state.eng.shut[g.title]) {
+      state.eng.shut[g.title] = false;
+      refs.side.innerHTML = engSidebar();
+    }
+    var on = refs.side.querySelector('.nav-item.active');
+    var box = refs.sideEl.querySelector('.sidebar-nav');
+    if (!on || !box.clientHeight) return;
+    var a = on.getBoundingClientRect();
+    var b = box.getBoundingClientRect();
+    if (a.top < b.top + 40) box.scrollTop -= b.top + 40 - a.top;
+    else if (a.bottom > b.bottom - 16) box.scrollTop += a.bottom - b.bottom + 16;
+  }
+
+  // 0x628438 and CUnit+0x04 become links to their dictionary rows; `…` stays plain
+  function engFieldId(t) {
+    var m = /^(CUnit|CSprite|CImage|CBullet|COrder)\+0x([0-9A-F]+)$/.exec(t);
+    if (m) {
+      var id = m[1].toLowerCase() + '-' + m[2].toLowerCase();
+      return state.rowById.has(id) ? id : '';
+    }
+    var a = t.replace(/^0x/i, '').toLowerCase();
+    for (var i = 0; i < state.rows.length; i++) if (state.rows[i].a === a) return state.rows[i].id;
+    return '';
+  }
+
+  function engLink(t, cls) {
+    var id = engFieldId(t);
+    return id
+      ? '<button type="button" class="trg-addr' + (cls ? ' ' + cls : '') + '" data-eng-row="' + esc(id) + '">' + esc(t) + '</button>'
+      : '<span class="mono' + (cls ? ' ' + cls : '') + '">' + esc(t) + '</span>';
+  }
+
+  function engText(t) {
+    return engTr(t).split('`').map(function (part, i) {
+      if (i % 2) return '<span class="mono">' + esc(part.replace(/ ÷ /g, '\u00a0÷\u00a0')) + '</span>';
+      return esc(part).replace(/(\(?)((?:CUnit|CSprite|CImage|CBullet|COrder)\+0x[0-9A-F]+|0x[0-9A-Fa-f]{6,8}\b)([^\s0(]*)/g, function (_, a, m, z) {
+        return a || z ? '<span class="eng-nb">' + a + engLink(m) + z + '</span>' : engLink(m);
+      });
+    }).join('');
+  }
+
+  // A small table among the text; its first row names the columns
+  function engRowsTable(rows) {
+    return '<table class="eng-rows">' + rows.map(function (r, i) {
+      return '<tr>' + r.map(function (c) { return (i ? '<td>' : '<th>') + engText(c) + (i ? '</td>' : '</th>'); }).join('') + '</tr>';
+    }).join('') + '</table>';
+  }
+
+  // A picture of the screen among the text, never over its own size
+  function engPic(p) {
+    return '<figure class="eng-pic"><img src="pic/' + esc(p.pic) + '" width="' + p.w + '" height="' + p.h + '" alt="' + esc(engTr(p.text)) + '" loading="lazy"><figcaption>' + engText(p.text) + '</figcaption></figure>';
+  }
+
+  function engRefs(doc) {
+    var seen = {};
+    var out = [];
+    var add = function (t) {
+      var id = t ? engFieldId(t) : '';
+      if (id && !seen[id]) { seen[id] = true; out.push(id); }
+    };
+    var scan = function (t) {
+      t.split('`').forEach(function (part, i) {
+        if (!(i % 2)) (part.match(/(CUnit|CSprite|CImage|CBullet|COrder)\+0x[0-9A-F]+|0x[0-9A-Fa-f]{6,8}\b/g) || []).forEach(add);
+      });
+    };
+    doc.scenes.forEach(function (sc) {
+      if (sc.fig && sc.fig.kind === 'chain') sc.fig.states.forEach(function (st) {
+        st.lanes.forEach(function (l) { add(l.head); add(l.tail); });
+        if (st.text) scan(st.text);
+      });
+      else if (sc.fig && sc.fig.kind === 'cells') sc.fig.cells.forEach(function (c) { add(c.f); });
+      else if (sc.fig) scan(JSON.stringify(sc.fig));
+      sc.text.forEach(function (t) { scan(typeof t === 'string' ? t : t.pic ? t.text : t.join('|')); });
+    });
+    return out;
+  }
+
+  // The documents that speak of a dictionary row (its detail links back to them)
+  function engLinks(rowId) {
+    if (state.section === 'engine') return '';
+    return engItems().filter(function (d) { return engRefs(d).indexOf(rowId) !== -1; }).map(function (d) {
+      return '<button type="button" class="trg-val-link topic-link" data-tr-sec="engine" data-eng-go="' + esc(d.slug) + '">' + esc(d.title) + '<span class="topic-arrow"> ›</span></button>';
+    }).join('');
+  }
+
+  function engRender() {
+    var doc = engDoc();
+    if (!doc) return '';
+    var ready = doc.scenes.some(function (s) { return s.fig; });
+    if (!ready) {
+      return '<article class="eng-doc"><h2 class="eng-title">' + esc(doc.title) + '</h2><div class="trg-card eng-plan">' +
+        doc.scenes.map(function (s) {
+          return '<div class="eng-plan-row"><span>' + esc(s.title) + '</span><span class="eng-plan-kind">' + esc(s.kind) + '</span></div>';
+        }).join('') + '</div></article>';
+    }
+    var html = '<article class="eng-doc"><h2 class="eng-title">' + esc(doc.title) + '</h2>';
+    doc.scenes.forEach(function (s, i) {
+      var steps = s.fig && s.fig.states && s.fig.states.length > 1 ? s.fig.states : null;
+      var body = '';
+      if (steps) {
+        body += '<ol class="eng-steps">' + steps.map(function (st, k) {
+          return '<li class="eng-step" data-eng-step="' + k + '" tabindex="0" role="button"><span class="trg-num">' + (k + 1) + '</span><span>' + engText(st.text) + '</span></li>';
+        }).join('') + '</ol>';
+      }
+      body += s.text.map(function (t) { return typeof t === 'string' ? '<p class="eng-p">' + engText(t) + '</p>' : t.pic ? engPic(t) : engRowsTable(t); }).join('');
+      html +=
+        '<section class="eng-scene" id="eng-' + esc(doc.slug) + '-' + (i + 1) + '" data-eng-scene="' + i + '">' +
+          '<h3 class="eng-scene-title">' + esc(s.title) + '</h3>' +
+          '<div class="eng-scene-body">' +
+            '<div class="eng-fig" role="group" aria-label="' + esc(s.title) + '"><div class="eng-canvas"></div>' +
+              (steps
+                ? '<div class="eng-pager"><button type="button" class="icon-btn" data-eng-move="-1" aria-label="이전 단계"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M10 3.5L5.5 8 10 12.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg></button>' +
+                  '<span class="eng-pager-n"></span><button type="button" class="icon-btn" data-eng-move="1" aria-label="다음 단계"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M6 3.5L10.5 8 6 12.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg></button></div>'
+                : '') +
+            '</div>' +
+            '<div class="eng-side">' + body + '</div>' +
+          '</div>' + engEvidence(s) +
+        '</section>';
+    });
+    var refs = engRefs(doc);
+    if (refs.length) {
+      html += '<section class="eng-scene"><h3 class="eng-scene-title">나온 주소</h3><div class="trg-card eng-refs">' +
+        refs.map(function (id) {
+          var r = state.rowById.get(id);
+          var off = r.sg && r._offset !== undefined && /^c[a-z]+-/.test(id) ? r.sg + '+0x' + ('0' + r._offset.toString(16).toUpperCase()).slice(-Math.max(2, r._offset.toString(16).length)) : '0x' + r.a.toUpperCase();
+          return '<button type="button" class="isc-row eng-ref" data-eng-row="' + esc(id) + '"><span class="mono eng-ref-a">' + esc(off) + '</span>' +
+            '<span class="eng-ref-n">' + esc(r.n) + '</span><span class="eng-ref-ko">' + esc(r.ko || '') + '</span></button>';
+        }).join('') + '</div></section>';
+    }
+    return html + '</article>';
+  }
+
+  function engScene(el) {
+    var sec = el.closest('[data-eng-scene]');
+    return sec ? { el: sec, i: parseInt(sec.getAttribute('data-eng-scene'), 10) } : null;
+  }
+
+  function engAfterRender(refs) {
+    engBind();
+    engShowInSide(refs);
+    var doc = engDoc();
+    if (state.eng.ro) state.eng.ro.disconnect();
+    state.eng.ro = new ResizeObserver(function (list) {
+      list.forEach(function (en) {
+        var sc = engScene(en.target);
+        if (sc && en.target._w !== en.target.clientWidth) engDraw(sc.el, doc.scenes[sc.i], false);
+      });
+    });
+    refs.body.querySelectorAll('.eng-canvas').forEach(function (c) {
+      var sc = engScene(c);
+      engDraw(sc.el, doc.scenes[sc.i], false);
+      state.eng.ro.observe(c);
+    });
+  }
+
+  function engDraw(el, scene, animate) {
+    var canvas = el.querySelector('.eng-canvas');
+    var k = parseInt(el.getAttribute('data-eng-at') || '0', 10);
+    canvas._w = canvas.clientWidth;
+    if (!canvas._w || !scene.fig) return;
+    ENG_KIND_FN[scene.fig.kind](canvas, scene.fig, k, animate);
+    el.querySelectorAll('.eng-step').forEach(function (li, i) {
+      li.classList.toggle('is-on', i === k);
+      li.setAttribute('aria-pressed', String(i === k));
+    });
+    var n = el.querySelector('.eng-pager-n');
+    if (n) {
+      n.textContent = (k + 1) + ' / ' + scene.fig.states.length;
+      el.querySelector('[data-eng-move="-1"]').disabled = k === 0;
+      el.querySelector('[data-eng-move="1"]').disabled = k === scene.fig.states.length - 1;
+    }
+  }
+
+  function engStep(el, k) {
+    var doc = engDoc();
+    var scene = doc.scenes[engScene(el).i];
+    var sec = engScene(el).el;
+    var last = scene.fig.states.length - 1;
+    k = Math.max(0, Math.min(last, k));
+    if (k === parseInt(sec.getAttribute('data-eng-at') || '0', 10)) return;
+    sec.setAttribute('data-eng-at', String(k));
+    engDraw(sec, scene, true);
+  }
+
+  function engArrow(x1, y1, x2, y2, cls) {
+    var len = Math.sqrt((x2 - x1) * (x2 - x1) + (y2 - y1) * (y2 - y1));
+    var ux = (x2 - x1) / len;
+    var uy = (y2 - y1) / len;
+    var bx = x2 - ux * 6;
+    var by = y2 - uy * 6;
+    return '<g class="eng-arrow' + (cls ? ' ' + cls : '') + '"><line x1="' + x1 + '" y1="' + y1 + '" x2="' + bx + '" y2="' + by + '"/>' +
+      '<polygon points="' + x2 + ',' + y2 + ' ' + (bx - uy * 3.5) + ',' + (by + ux * 3.5) + ' ' + (bx + uy * 3.5) + ',' + (by - ux * 3.5) + '"/></g>';
+  }
+
+  // Every pointer of a state: who points to whom
+  function engPointers(st) {
+    var out = {};
+    st.lanes.forEach(function (l, li) {
+      if (l.head) out['h' + li + '>' + (l.nodes.length ? l.nodes[0] : '0')] = true;
+      if (l.tail) out['t' + li + '>' + (l.nodes.length ? l.nodes[l.nodes.length - 1] : '0')] = true;
+      for (var i = 0; i + 1 < l.nodes.length; i++) {
+        out['n' + l.nodes[i] + '>' + l.nodes[i + 1]] = true;
+        out['p' + l.nodes[i + 1] + '>' + l.nodes[i]] = true;
+      }
+    });
+    return out;
+  }
+
+  // Where every slot of a state is: its list, or '~' between the lists
+  function engPlaces(st) {
+    var out = {};
+    st.lanes.forEach(function (l) { l.nodes.forEach(function (n) { if (n !== '…') out[n] = l.name; }); });
+    if (st.float) out[st.float.slot] = '~';
+    return out;
+  }
+
+  /* What a step changed: the pointers the engine wrote and the slots that went to another list. A slot that only came
+     out of the '…' was linked all along, so its pointers are not new. */
+  function engChanges(was, st) {
+    if (!was) return { moved: {}, fresh: function () { return ''; } };
+    var old = engPointers(was);
+    var before = engPlaces(was);
+    var now = engPlaces(st);
+    var moved = {};
+    Object.keys(now).forEach(function (n) { if (before[n] !== undefined && before[n] !== now[n]) moved[n] = true; });
+    return {
+      moved: moved,
+      fresh: function (key, a, b) {
+        if (old[key]) return '';
+        if ([a, b].some(function (n) { return n && n !== '…' && n !== '0' && before[n] === undefined; })) return '';
+        if (a === '…' || b === '…') return moved[a] || moved[b] ? 'is-new' : '';
+        return 'is-new';
+      }
+    };
+  }
+
+  function engLaneWidth(l, z) {
+    var w = z.chip + z.cg;
+    if (l.head && l.tail) w += z.chip + z.cg;
+    l.nodes.forEach(function (n, i) { w += (n === '…' ? z.ell : z.nw) + (i ? z.gap : 0); });
+    return w;
+  }
+
+  /* One state of a chain figure: the place of every slot, the arrows, the addresses. Wide: one row per list; narrow with
+     two lists: one column per list. */
+  function engChainLayout(fig, k, z, tall, W) {
+    var st = fig.states[k];
+    var hasFloat = fig.states.some(function (s) { return s.float; });
+    var ch = engChanges(k > 0 ? fig.states[k - 1] : fig.before, st);
+    var pos = {};
+    var svg = '';
+    var over = '';
+    var top = fig.table ? 74 : 0;
+    var H = 0;
+    var tagged = !z.tags && !tall;
+    var chip = function (t, x, y) {
+      over += '<span class="eng-chip" style="left:' + x + 'px;top:' + y + 'px;width:' + z.chip + 'px">' + engLink(t) + '</span>';
+    };
+    var zero = function (x, y) { over += '<span class="eng-zero" style="left:' + x + 'px;top:' + (y - 8) + 'px">0</span>'; };
+    var tag = function (t, cls, x, y) {
+      over += '<span class="eng-tag' + cls + '" style="left:' + x + 'px;top:' + y + 'px">' + engLink(t).replace('CUnit+', '+') + '</span>';
+    };
+    var title = function (l, x, y, mid) {
+      over += '<span class="eng-lane-name' + (mid ? ' is-mid' : '') + '" style="left:' + x + 'px;top:' + y + 'px">' + esc(l.name) +
+        (l.note ? '<span class="eng-lane-note">' + esc(l.note) + '</span>' : '') + '</span>';
+    };
+    if (!tall) {
+      var y0 = top;
+      st.lanes.forEach(function (l, li) {
+        var cy = y0 + 24 + z.nh / 2;
+        var x = z.chip + z.cg;
+        var first = l.nodes[0];
+        var last = l.nodes[l.nodes.length - 1];
+        title(l, 0, y0, false);
+        // a list known only by its last slot keeps that address in front
+        chip(l.head || l.tail, 0, cy - 13);
+        svg += engArrow(z.chip + 4, cy, x - 4, cy, st.point === l.name ? 'is-new' : l.head ? ch.fresh('h' + li + '>' + (first || '0'), '', first) : ch.fresh('t' + li + '>' + (last || '0'), '', last));
+        if (!l.nodes.length) zero(x + 2, cy);
+        l.nodes.forEach(function (n, i) {
+          var w = n === '…' ? z.ell : z.nw;
+          var nx = l.nodes[i + 1];
+          pos[n === '…' ? '…' + li : n] = { x: x, y: cy - z.nh / 2, w: w, h: z.nh, tint: l.tint, ell: n === '…' };
+          if (nx !== undefined) {
+            svg += engArrow(x + w + 4, cy - 6, x + w + z.gap - 4, cy - 6, ch.fresh('n' + n + '>' + nx, n, nx));
+            svg += engArrow(x + w + z.gap - 4, cy + 6, x + w + 4, cy + 6, ch.fresh('p' + nx + '>' + n, n, nx));
+            if (!tagged) {
+              tagged = true;
+              tag('CUnit+0x04', '', x + w + z.gap / 2, cy - 25);
+              tag('CUnit+0x00', '', x + w + z.gap / 2, cy + 10);
+            }
+          }
+          x += w + z.gap;
+        });
+        if (l.head && l.tail && l.nodes.length) {
+          x += z.cg - z.gap;
+          chip(l.tail, x, cy - 13);
+          svg += engArrow(x - 4, cy, x - z.cg + 4, cy, ch.fresh('t' + li + '>' + last, '', last));
+        }
+        y0 += 24 + z.nh + (hasFloat && !li ? 38 : 20);
+      });
+      H = y0 - 20;
+      if (st.float) {
+        pos[st.float.slot] = { x: z.chip + z.cg + z.nw + z.gap, y: top + 24 + z.nh + 9, w: z.nw, h: z.nh, tint: st.float.tint, note: st.float.text };
+      }
+      return { pos: pos, svg: svg, over: over, H: H, moved: ch.moved };
+    }
+    var cw = Math.floor((W - 16) / 2);
+    var vg = 26;
+    var nh = 38;
+    var nw = Math.min(100, cw);
+    st.lanes.forEach(function (l, li) {
+      var cx = li * (cw + 16) + Math.floor(cw / 2);
+      var y = top;
+      var last = l.nodes[l.nodes.length - 1];
+      title({ name: l.name }, cx, y, true);
+      y += 22;
+      chip(l.head, cx - z.chip / 2, y);
+      y += 26 + vg;
+      svg += engArrow(cx, y - vg + 4, cx, y - 4, st.point === l.name ? 'is-new' : ch.fresh('h' + li + '>' + (l.nodes[0] || '0'), '', l.nodes[0]));
+      l.nodes.forEach(function (n, i) {
+        var h = n === '…' ? 16 : nh;
+        var nx = l.nodes[i + 1];
+        pos[n === '…' ? '…' + li : n] = { x: cx - nw / 2, y: y, w: nw, h: h, tint: l.tint, ell: n === '…' };
+        if (nx !== undefined) {
+          svg += engArrow(cx - 6, y + h + 3, cx - 6, y + h + vg - 3, ch.fresh('n' + n + '>' + nx, n, nx));
+          svg += engArrow(cx + 6, y + h + vg - 3, cx + 6, y + h + 3, ch.fresh('p' + nx + '>' + n, n, nx));
+          if (!tagged) {
+            tagged = true;
+            tag('CUnit+0x04', ' is-left', cx - 14, y + h + vg / 2 - 8);
+            tag('CUnit+0x00', ' is-right', cx + 14, y + h + vg / 2 - 8);
+          }
+        }
+        y += h + vg;
+      });
+      if (l.tail) {
+        chip(l.tail, cx - z.chip / 2, y);
+        svg += engArrow(cx, y - 4, cx, y - vg + 4, ch.fresh('t' + li + '>' + last, '', last));
+        y += 26;
+      } else y -= vg;
+      H = Math.max(H, y);
+    });
+    if (hasFloat) {
+      var most = Math.max.apply(null, fig.states.map(function (s) { return s.lanes[0].nodes.length; }));
+      var fy = top + 48 + vg + most * (nh + vg);
+      if (st.float) pos[st.float.slot] = { x: Math.floor(cw / 2) - nw / 2, y: fy, w: nw, h: nh, tint: st.float.tint, note: st.float.text, under: true };
+      H = Math.max(H, fy + nh + 20);
+    }
+    return { pos: pos, svg: svg, over: over, H: H, moved: ch.moved };
+  }
+
+  function engTable(fig, W) {
+    if (!fig.table) return '';
+    var slots = W < 560 ? fig.table.slots.slice(0, 2).concat(['…'], fig.table.slots.slice(-4)) : fig.table.slots;
+    var used = {};
+    fig.states[0].lanes.forEach(function (l) { if (l.tint !== 'free') l.nodes.forEach(function (n) { used[n] = true; }); });
+    return '<div class="eng-table"><div class="eng-table-name">' + esc(fig.table.name) + '<span class="mono">' + esc(fig.table.base) + '</span></div><div class="eng-table-row">' +
+      slots.map(function (n) { return '<span class="eng-slot' + (n === '…' ? ' is-ell' : used[n] ? ' is-use' : '') + '">' + esc(n) + '</span>'; }).join('') + '</div></div>';
+  }
+
+  /* Linked lists. The size of the slots follows the width alone, so every figure of a page has the same slots. A slot is
+     kept by its number: a step moves the slot itself. */
+  function engDrawChain(canvas, fig, k, animate) {
+    var W = canvas.clientWidth;
+    var st = fig.states[k];
+    var need = Math.max.apply(null, fig.states.map(function (s) { return s.lanes.length; }));
+    var z = ENG_SIZES.filter(function (s) { return 2 * s.chip + 2 * s.cg + 4 * s.nw + s.ell + 4 * s.gap <= W; })[0];
+    var tall = !z && need <= 2;
+    if (!z) {
+      z = tall ? ENG_SIZES[2] : ENG_SIZES.filter(function (s) {
+        return fig.states.every(function (x) { return x.lanes.every(function (l) { return engLaneWidth(l, s) <= W; }); });
+      })[0] || ENG_SIZES[ENG_SIZES.length - 1];
+    }
+    var cur = engChainLayout(fig, k, z, tall, W);
+    // the figure keeps the height of its tallest state
+    var H = Math.max.apply(null, fig.states.map(function (_, i) { return engChainLayout(fig, i, z, tall, W).H; }));
+    if (!animate || !canvas._nodes) {
+      var all = {};
+      fig.states.forEach(function (s) {
+        s.lanes.forEach(function (l, li) { l.nodes.forEach(function (n) { all[n === '…' ? '…' + li : n] = true; }); });
+        if (s.float) all[s.float.slot] = true;
+      });
+      canvas.innerHTML = '<div class="eng-static"></div><svg class="eng-svg" aria-hidden="true"></svg><div class="eng-nodes"></div><div class="eng-over"></div>';
+      canvas._nodes = {};
+      Object.keys(all).forEach(function (n) {
+        var d = document.createElement('div');
+        d.className = 'eng-node';
+        canvas.querySelector('.eng-nodes').appendChild(d);
+        canvas._nodes[n] = d;
+      });
+    }
+    canvas.style.height = H + 'px';
+    canvas.classList.toggle('is-tall', tall);
+    canvas.querySelector('.eng-static').innerHTML = engTable(fig, W);
+    canvas.querySelector('.eng-over').innerHTML = cur.over;
+    var s = canvas.querySelector('.eng-svg');
+    s.setAttribute('width', W);
+    s.setAttribute('height', H);
+    s.innerHTML = cur.svg;
+    if (animate) {
+      s.classList.remove('is-in');
+      void s.getBoundingClientRect();
+      s.classList.add('is-in');
+    }
+    Object.keys(canvas._nodes).forEach(function (n) {
+      var d = canvas._nodes[n];
+      var p = cur.pos[n];
+      if (!p) {
+        d.classList.add('is-off');
+        return;
+      }
+      var unit = p.tint !== 'free' && fig.units[n] ? fig.units[n] : '';
+      var mark = st.marks[n] || '';
+      d.className = 'eng-node is-' + p.tint + (p.ell ? ' is-ell' : '') + (cur.moved[n] || mark ? ' is-on' : '');
+      d.style.width = p.w + 'px';
+      d.style.height = p.h + 'px';
+      d.style.transform = 'translate(' + p.x + 'px,' + p.y + 'px)';
+      d.innerHTML = p.ell ? '…'
+        : '<span class="eng-node-n mono">' + esc(n) + '</span>' + (unit ? '<span class="eng-node-u">' + esc(unit) + '</span>' : '') +
+          (mark ? '<span class="eng-mark">' + esc(mark) + '</span>' : '') +
+          (p.note ? '<span class="eng-note' + (p.under ? ' is-under' : '') + '">' + esc(p.note) + '</span>' : '');
+    });
+  }
+
+  /* Fields of one record at two moments: the same fields side by side, what became of each under it */
+  function engDrawCells(canvas, fig) {
+    var W = canvas.clientWidth;
+    var head = function (c) {
+      var id = engFieldId(c.f);
+      var r = id ? state.rowById.get(id) : null;
+      return '<div class="eng-c-head">' + engLink(c.f).replace('CUnit+', '+') + '<span>' + esc(r ? (I18N.lang === 'en' ? r.n : r.ko || r.n) : '') + '</span></div>';
+    };
+    if (W < 620) {
+      canvas.innerHTML = '<div class="eng-c-list"><div class="eng-c-row is-top"><span></span><span>' + esc(fig.rows[0].split(', ').pop()) + '</span><span>' + esc(fig.rows[1].split(', ').pop()) + '</span></div>' +
+        fig.cells.map(function (c) {
+          return '<div class="eng-c-row">' + head(c) + '<div class="eng-c is-use">' + esc(c.a) + '</div><div class="eng-c is-' + c.s + '">' + esc(c.b) + '<small>' + esc(c.t) + '</small></div></div>';
+        }).join('') + '</div>';
+      return;
+    }
+    var off = fig.cells.map(function (c) { return parseInt(c.f.split('0x')[1], 16); });
+    var cols = ['92px'];
+    var line = function (fn, first, dots) {
+      return first + fig.cells.map(function (c, i) { return (i && off[i] !== off[i - 1] + 4 ? '<div class="eng-c-gap">' + (dots || '') + '</div>' : '') + fn(c); }).join('');
+    };
+    fig.cells.forEach(function (c, i) {
+      if (i && off[i] !== off[i - 1] + 4) cols.push('18px');
+      cols.push('minmax(0,1fr)');
+    });
+    var name = function (t) { return '<div class="eng-c-name">' + esc(t.split(', ')[0]) + '<b>' + esc(t.split(', ')[1] || '') + '</b></div>'; };
+    canvas.innerHTML = '<div class="eng-c-grid" style="grid-template-columns:' + cols.join(' ') + '">' +
+      line(head, '<div></div>', '⋯') +
+      line(function (c) { return '<div class="eng-c is-use">' + esc(c.a) + '</div>'; }, name(fig.rows[0])) +
+      line(function (c) { return '<div class="eng-c is-' + c.s + '">' + esc(c.b) + '</div>'; }, name(fig.rows[1])) +
+      line(function (c) { return '<div class="eng-c-t is-' + c.s + '">' + esc(c.t) + '</div>'; }, '<div></div>') + '</div>';
+  }
+
+  /* The strip, the gate, the map, the boxes and the plates: a layout gives the boxes of a state by key, the lines under and over them and the
+     free text; the boxes stay the same elements from step to step, so a step moves them. */
+  function engPaint(canvas, cur, H, animate) {
+    if (!animate || !canvas._items) {
+      canvas.innerHTML = '<svg class="eng-svg eng-under" aria-hidden="true"></svg><svg class="eng-svg eng-lines" aria-hidden="true"></svg><div class="eng-nodes"></div><div class="eng-over"></div>';
+      canvas._items = {};
+    }
+    canvas.style.height = H + 'px';
+    [['.eng-under', cur.under], ['.eng-lines', cur.svg]].forEach(function (x) {
+      var s = canvas.querySelector(x[0]);
+      s.setAttribute('width', canvas.clientWidth);
+      s.setAttribute('height', H);
+      s.innerHTML = x[1] || '';
+    });
+    canvas.querySelector('.eng-over').innerHTML = cur.over || '';
+    if (animate) {
+      canvas.querySelectorAll('.eng-lines, .eng-over').forEach(function (s) {
+        s.classList.remove('is-in');
+        void s.getBoundingClientRect();
+        s.classList.add('is-in');
+      });
+    }
+    Object.keys(canvas._items).forEach(function (key) { if (!cur.items[key]) canvas._items[key].classList.add('is-off'); });
+    Object.keys(cur.items).forEach(function (key) {
+      var it = cur.items[key];
+      var d = canvas._items[key];
+      var fresh = !d;
+      if (fresh) {
+        d = canvas._items[key] = document.createElement('div');
+        canvas.querySelector('.eng-nodes').appendChild(d);
+      }
+      d.style.width = it.w === undefined ? '' : it.w + 'px';
+      d.style.height = it.h === undefined ? '' : it.h + 'px';
+      d.style.transform = 'translate(' + it.x + 'px,' + it.y + 'px)';
+      d.style.zIndex = it.z || '';
+      d.innerHTML = it.html;
+      if (fresh && animate) {
+        d.className = it.cls + ' is-off';
+        void d.getBoundingClientRect();
+      }
+      d.className = it.cls;
+    });
+  }
+
+  // The size a box takes at a width (none: its own), measured where it will stand, and the middle of each line in it
+  function engSize(canvas, cls, html, w) {
+    var d = document.createElement('div');
+    d.className = cls;
+    d.style.cssText = 'position:absolute;visibility:hidden;height:auto;' + (w ? 'width:' + w + 'px' : 'width:max-content');
+    d.innerHTML = html;
+    canvas.appendChild(d);
+    var r = {
+      w: Math.ceil(d.getBoundingClientRect().width), h: d.offsetHeight, over: d.scrollWidth > d.clientWidth,
+      at: [].map.call(d.children, function (c) { return d.clientTop + c.offsetTop + c.offsetHeight / 2; })
+    };
+    d.remove();
+    return r;
+  }
+
+  // A line with corners and an arrowhead: the first parts as one path, the last part as an arrow
+  function engWire(pts, cls) {
+    var p = pts.filter(function (q, i) { return !i || Math.abs(q[0] - pts[i - 1][0]) + Math.abs(q[1] - pts[i - 1][1]) > 0.5; });
+    var d = '';
+    var from = p[0];
+    for (var i = 1; i + 1 < p.length; i++) {
+      var a = Math.hypot(p[i][0] - from[0], p[i][1] - from[1]);
+      var b = Math.hypot(p[i + 1][0] - p[i][0], p[i + 1][1] - p[i][1]);
+      // the arrowhead keeps a straight part of its own
+      var r = Math.min(6, a, i + 2 < p.length ? b / 2 : Math.max(0, b - 8));
+      var out = [p[i][0] + (p[i + 1][0] - p[i][0]) * r / b, p[i][1] + (p[i + 1][1] - p[i][1]) * r / b];
+      d += (d ? '' : 'M' + from.join(' ')) + 'L' + (p[i][0] - (p[i][0] - from[0]) * r / a) + ' ' + (p[i][1] - (p[i][1] - from[1]) * r / a) + 'Q' + p[i].join(' ') + ' ' + out.join(' ');
+      from = out;
+    }
+    var end = p[p.length - 1];
+    return (d ? '<path class="eng-pin eng-wire' + (cls ? ' ' + cls : '') + '" d="' + d + '"/>' : '') + engArrow(from[0], from[1], end[0], end[1], cls);
+  }
+
+  function engSegHtml(s) {
+    return '<span class="eng-seg-n">' + esc(s.text) + '</span>' + (s.note ? '<span class="eng-node-u">' + engText(s.note) + '</span>' : '');
+  }
+
+  function engLine(x1, y1, x2, y2, cls) {
+    return '<line class="' + cls + '" x1="' + x1 + '" y1="' + y1 + '" x2="' + x2 + '" y2="' + y2 + '"/>';
+  }
+
+  function engRowName(r, x, y) {
+    return '<span class="eng-lane-name" style="left:' + x + 'px;top:' + y + 'px">' + esc(r.name) + (r.note ? '<span class="eng-lane-note">' + engText(r.note) + '</span>' : '') + '</span>';
+  }
+
+  function engSpan(r) {
+    return Math.max.apply(null, r.segs.map(function (s) { return s.at + s.len; }).concat(r.pins.map(function (p) { return p.at; })));
+  }
+
+  // The rows of a strip: every row, and the rows that open one part of it
+  function engStripRows(st) {
+    return st.rows.filter(function (r) { return !r.of; }).map(function (r) {
+      return {
+        row: r,
+        open: st.rows.filter(function (o) { return o.of && r.segs.some(function (s) { return s.text === o.of; }); }).sort(function (a, b) {
+          var at = function (o) { return r.segs.filter(function (s) { return s.text === o.of; })[0].at; };
+          return at(a) - at(b);
+        })
+      };
+    });
+  }
+
+  function engStripPart(st, r, s, seen, box) {
+    var key = r.name + '|' + s.text;
+    seen[key] = (seen[key] || 0) + 1;
+    var on = [s.text, r.name, r.name + '/' + s.text].some(function (n) { return st.on.indexOf(n) !== -1; });
+    box.key = key + '|' + seen[key];
+    box.cls = 'eng-node eng-seg is-' + s.tint + (on ? ' is-on' : '');
+    box.on = on;
+    return box;
+  }
+
+  // The boxes of a row's parts side by side over a width, or null when the words of one do not fit
+  function engStripLine(canvas, r, x0, w, h, gap) {
+    var u = (w + gap) / engSpan(r);
+    var fit = true;
+    var out = r.segs.map(function (s) {
+      var b = { x: Math.round(x0 + s.at * u), w: Math.round(s.len * u - gap), h: h, html: engSegHtml(s) };
+      var size = engSize(canvas, 'eng-node eng-seg', b.html, b.w);
+      if (size.over || size.h > h) fit = false;
+      return b;
+    });
+    return fit ? out : null;
+  }
+
+  /* Without a ruler: a chain of parts. A part that is opened has its own parts in a panel under it. Wide: left to right;
+     when the words do not fit: top to bottom, a panel right under its part. null = the words do not fit. */
+  function engStripOrder(canvas, st, W, tall) {
+    var out = { items: {}, under: '', svg: '', over: '', H: 0 };
+    var SH = 46;
+    var seen = {};
+    var y = 0;
+    var ok = true;
+    // puts the boxes of a row and the arrows between them; gives them back by the words of their part
+    var put = function (r, boxes, y0, gap) {
+      var by = {};
+      boxes.forEach(function (b, i) {
+        var nx = r.segs[i + 1];
+        b.y = b.y === undefined ? y0 : b.y;
+        engStripPart(st, r, r.segs[i], seen, b);
+        out.items[b.key] = by[r.segs[i].text] = b;
+        if (gap && nx && nx.at <= r.segs[i].at + r.segs[i].len) out.svg += engArrow(b.x + b.w + 3, y0 + b.h / 2, b.x + b.w + gap - 3, y0 + b.h / 2);
+      });
+      return by;
+    };
+    var panel = function (o, x, y0, w, h, from) {
+      out.under += '<path class="eng-open' + (from.on || st.on.indexOf(o.name) !== -1 ? ' is-on' : '') + '" d="M' + from.x + ' ' + (from.y + from.h) + 'H' + (from.x + from.w) +
+        'L' + (x + w) + ' ' + y0 + 'V' + (y0 + h) + 'H' + x + 'V' + y0 + 'Z"/>';
+    };
+    engStripRows(st).forEach(function (g) {
+      var r = g.row;
+      if (r.name) out.over += engRowName(r, 0, y);
+      y += r.name ? 24 : 0;
+      if (tall) {
+        r.segs.forEach(function (s, i) {
+          var html = engSegHtml(s);
+          var b = { x: 0, w: W, h: Math.max(38, engSize(canvas, 'eng-node eng-seg', html, W).h), html: html };
+          put({ name: r.name, segs: [s] }, [b], y, 0);
+          y += b.h;
+          g.open.filter(function (o) { return o.of === s.text; }).forEach(function (o) {
+            var top = y;
+            var side = engStripLine(canvas, o, 8, W - 16, SH, 14);
+            if (side) put(o, side, y + 8, 14);
+            else {
+              // too many for one line: one under the other
+              side = o.segs.map(function (q, j) {
+                if (j) out.svg += engArrow(W / 2, y + 8 + j * 54 - 14, W / 2, y + 8 + j * 54 - 2);
+                return { x: 20, y: y + 8 + j * 54, w: W - 40, h: 38, html: engSegHtml(q) };
+              });
+              put(o, side, y, 0);
+            }
+            y = side[side.length - 1].y + side[side.length - 1].h + 8;
+            panel(o, 0, top, W, y - top, b);
+          });
+          if (i + 1 < r.segs.length) out.svg += engArrow(W / 2, y + 3, W / 2, y + 17);
+          y += 20;
+        });
+        return;
+      }
+      var main = engStripLine(canvas, r, 0, W, SH, 18);
+      if (!main) { ok = false; return; }
+      main = put(r, main, y, 18);
+      y += SH;
+      if (g.open.length) {
+        var all = g.open.reduce(function (n, o) { return n + engSpan(o); }, 0);
+        var x = 0;
+        y += 26;
+        g.open.forEach(function (o) {
+          var w = Math.round((W - 16 * (g.open.length - 1)) * engSpan(o) / all);
+          var boxes = engStripLine(canvas, o, x + 10, w - 20, SH, 18);
+          if (!boxes) { ok = false; return; }
+          panel(o, x, y, w, SH + 42, main[o.of]);
+          out.over += engRowName(o, x + 10, y + 8);
+          put(o, boxes, y + 32, 18);
+          x += w + 16;
+        });
+        y += SH + 42;
+      }
+      y += 20;
+    });
+    out.H = y - 20;
+    return ok ? out : null;
+  }
+
+  /* With a ruler: every row is a track of the same time. A part too short for its words and every point has them under the
+     track, on as many lines as they need. */
+  function engStripTime(canvas, fig, st, W) {
+    var out = { items: {}, under: '', svg: '', over: '', H: 0 };
+    var parts = fig.parts.length || 1;
+    var u = W / (fig.ruler.length * parts);
+    var TH = 40;
+    var seen = {};
+    var col = Math.floor(parts * u) - 6;
+    var fold = fig.ruler.some(function (t) { return engSize(canvas, 'eng-tick', esc(t)).w > col; });
+    var tickH = fold ? Math.max.apply(null, fig.ruler.map(function (t) { return engSize(canvas, 'eng-tick is-fold', esc(t), col).h; })) : 18;
+    var y = (fig.parts.length ? 28 : 10) + tickH;
+    var low = fig.parts.some(function (t) { return engSize(canvas, 'eng-tick is-part', esc(t)).w > u; });
+    if (low) y += 16;
+    fig.ruler.forEach(function (t, i) {
+      var mid = (i + 0.5) * parts * u;
+      out.over += '<span class="eng-tick' + (fold ? ' is-fold' : '') + '" style="left:' + mid + 'px;top:0' + (fold ? ';width:' + col + 'px' : '') + '">' + esc(t) + '</span>';
+      fig.parts.forEach(function (p, j) { out.over += '<span class="eng-tick is-part" style="left:' + (i * parts + j + 0.5) * u + 'px;top:' + (tickH + 1 + (low && j % 2 ? 16 : 0)) + 'px">' + esc(p) + '</span>'; });
+      if (i) out.under += engLine(i * parts * u, 2, i * parts * u, y - 10, 'eng-rule');
+    });
+    st.rows.forEach(function (r) {
+      var flags = [];
+      var ends = [];
+      if (r.name) out.over += engRowName(r, 0, y);
+      y += r.name ? 22 : 0;
+      out.under += '<rect class="eng-track" x="0.5" y="' + (y + 0.5) + '" width="' + (W - 1) + '" height="' + (TH - 1) + '" rx="6"/>';
+      for (var i = 1; i < fig.ruler.length * parts; i++) out.under += engLine(i * u, y + 1, i * u, y + TH - 1, 'eng-rule' + (i % parts ? ' is-part' : ''));
+      r.segs.forEach(function (s) {
+        var html = engSegHtml(s);
+        var bw = s.len * u - 4;
+        var size = engSize(canvas, 'eng-node eng-seg', html, bw);
+        var fit = !size.over && size.h <= TH - 6;
+        var b = engStripPart(st, r, s, seen, { x: s.at * u + 2, y: y + 3, w: bw, h: TH - 6, html: fit ? html : '' });
+        out.items[b.key] = b;
+        if (!fit) flags.push({ x: s.at * u + 2 + Math.min(bw / 2, 8), html: esc(s.text) + (s.note ? '<span class="eng-lane-note">' + engText(s.note) + '</span>' : ''), on: b.on });
+      });
+      r.pins.forEach(function (p) {
+        flags.push({ x: p.at * u, html: esc(p.text), on: [p.text, r.name, r.name + '/' + p.text].some(function (n) { return st.on.indexOf(n) !== -1; }), pin: true });
+      });
+      // from the right: a label never lies on the line of the one before it
+      flags.sort(function (a, b) { return b.x - a.x; }).forEach(function (f) {
+        var cls = 'eng-flag' + (f.pin ? ' is-pin' : '') + (f.on ? ' is-on' : '');
+        var w = engSize(canvas, cls, f.html).w;
+        var x = Math.max(0, Math.min(W - w, f.x - 6));
+        var j = 0;
+        while (ends[j] !== undefined && x + w + 6 > ends[j]) j++;
+        ends[j] = x;
+        var fy = y + TH + 7 + j * 20;
+        out.svg += engLine(f.x, f.pin ? y - 3 : y + TH - 3, f.x, fy, 'eng-pin' + (f.on ? ' is-new' : ''));
+        if (f.pin) out.svg += '<circle class="eng-pin-dot' + (f.on ? ' is-new' : '') + '" cx="' + f.x + '" cy="' + (y + TH / 2) + '" r="4"/>';
+        out.over += '<span class="' + cls + '" style="left:' + x + 'px;top:' + fy + 'px">' + f.html + '</span>';
+      });
+      y += TH + (ends.length ? 7 + ends.length * 20 : 0) + 14;
+    });
+    out.H = y - 14;
+    return out;
+  }
+
+  function engDrawStrip(canvas, fig, k, animate) {
+    var W = canvas.clientWidth;
+    var draw = function (st) { return engStripTime(canvas, fig, st, W); };
+    if (!fig.ruler.length) {
+      var tall = !fig.states.every(function (st) { return engStripOrder(canvas, st, W, false); });
+      draw = function (st) { return engStripOrder(canvas, st, W, tall); };
+    }
+    var all = fig.states.map(draw);
+    engPaint(canvas, all[k], Math.max.apply(null, all.map(function (x) { return x.H; })), animate);
+  }
+
+  /* Checks from the top down: what fails one leaves to the right, what is left comes out at the foot. The example of the
+     step stands on the check that stops it. */
+  function engDrawGate(canvas, fig, k, animate) {
+    var W = canvas.clientWidth;
+    var st = fig.states[k] || { who: '', out: null };
+    var wide = W >= 560;
+    var aw = wide ? 56 : 24;
+    var bw = Math.round(wide ? Math.min(460, W * 0.6) : W * 0.62);
+    var rw = Math.min(wide ? 240 : 400, W - bw - aw);
+    var out = { items: {}, svg: '', over: '' };
+    var stop = st.out === null ? -1 : st.out || fig.asks.length + 1;
+    var y = 0;
+    var VG = 24;
+    var put = function (key, x, w, h, cls, html) { out.items[key] = { x: x, y: y, w: w, h: h, cls: 'eng-node ' + cls, html: html }; };
+    var down = function (n) { out.svg += engArrow(18, y - VG + 3, 18, y - 3, stop >= n ? 'is-new' : ''); };
+    var one = function (t, least) { return Math.max(least, engSize(canvas, 'eng-node eng-gate', '<span class="eng-seg-n">' + esc(t) + '</span>', bw).h); };
+    var inH = one(fig['in'], 32);
+    var endH = one(fig.end, 38);
+    put('in', 0, bw, inH, 'eng-gate is-free', '<span class="eng-seg-n">' + esc(fig['in']) + '</span>');
+    y += inH + VG;
+    fig.asks.forEach(function (a, i) {
+      var n = i + 1;
+      var html = '<span class="eng-seg-n">' + esc(a.q) + '</span>' + (a.val ? '<span class="eng-gate-v">' + engText(a.val) + '</span>' : '');
+      var no = '<span class="eng-seg-n">' + esc(a.no) + '</span>';
+      var h = Math.max(38, engSize(canvas, 'eng-node eng-gate', html, bw).h, engSize(canvas, 'eng-node eng-gate', no, rw).h);
+      down(n);
+      put('ask' + n, 0, bw, h, 'eng-gate ' + (n < stop ? 'is-use' : 'is-free') + (n === stop ? ' is-on' : ''), html);
+      put('no' + n, bw + aw, rw, h, 'eng-gate ' + (n === stop ? 'is-die is-on' : 'is-free is-no'), no);
+      out.svg += engArrow(bw + 4, y + h / 2, bw + aw - 4, y + h / 2, n === stop ? 'is-new' : '');
+      if (n === stop) out.at = y;
+      y += h + VG;
+    });
+    down(fig.asks.length + 1);
+    put('end', 0, bw, endH, 'eng-gate ' + (stop > fig.asks.length ? 'is-use is-on' : 'is-free'), '<span class="eng-seg-n">' + esc(fig.end) + '</span>');
+    if (stop > fig.asks.length) out.at = y;
+    if (st.who) out.items.who = { x: 34, y: out.at - 13, cls: 'eng-who', html: esc(st.who) };
+    engPaint(canvas, out, y + endH, animate);
+  }
+
+  // What a step of boxes and arrows lights: what it names, and what the step before did not have
+  function engLinkLit(fig, k) {
+    var st = fig.states[k];
+    var was = k ? fig.states[k - 1] : null;
+    var old = {};
+    if (was) {
+      was.boxes.forEach(function (b) {
+        old[b.name] = '=' + b.tint;
+        old[b.name + '/'] = '=' + b.note;
+        b.fields.forEach(function (f) { old[b.name + '/' + f.name] = '=' + f.val; });
+      });
+      was.links.forEach(function (l) { old[l.from + '>' + l.to] = true; });
+    }
+    return function (id, val) {
+      if (st.on.indexOf(id.split('>')[0]) !== -1) return ' is-on';
+      if (!was || (id.indexOf('/') !== -1 && val !== undefined && !old[id.split('/')[0]])) return '';
+      return (val === undefined ? !old[id] : old[id] !== '=' + val) ? ' is-on' : '';
+    };
+  }
+
+  // Field addresses stand under the name of their box: +0x0C, not CUnit+0x0C
+  function engShort(t) {
+    return engText(t).replace(/>(?:CUnit|CSprite|CImage|CBullet|COrder)\+/g, '>+');
+  }
+
+  // A box: its name, then its fields. In one column the words of an arrow stand in the line it leaves from.
+  function engBoxHtml(st, b, lit, tall) {
+    var say = function (id) {
+      var t = tall ? st.links.filter(function (l) { return l.from === id && l.text; })[0] : null;
+      return t ? '<span class="eng-f-say' + lit(t.from + '>' + t.to) + '">' + esc(t.text) + '</span>' : '';
+    };
+    return '<div class="eng-box-h"><span class="eng-seg-n">' + esc(b.name) + '</span>' + (b.note ? '<span class="eng-node-u' + lit(b.name + '/', b.note) + '">' + engText(b.note) + '</span>' : '') + say(b.name) + '</div>' +
+      b.fields.map(function (f) {
+        var id = b.name + '/' + f.name;
+        return '<div class="eng-box-f' + lit(id, f.val) + '"><span class="eng-f-n">' + esc(f.name) + '</span>' + (f.addr ? '<span class="eng-f-a">' + engShort(f.addr) + '</span>' : '') +
+          (f.val ? '<b class="eng-f-v">' + engText(f.val) + '</b>' : '') + say(id) + '</div>';
+      }).join('');
+  }
+
+  /* The way of every arrow of a state: the sides it leaves and enters by, the gutters it turns in, and for one that passes a
+     column the height it passes at. An arrow turns only in a gutter; the arrows to one place share a lane. */
+  function engLinkWays(st, plan) {
+    var place = function (t) {
+      var e = t.split('/');
+      var b = st.boxes.filter(function (x) { return x.name === e[0]; })[0];
+      var i = b.fields.map(function (f) { return f.name; }).indexOf(e[1]) + 1;
+      var s = plan.spot(b);
+      return { box: b, c: s.c, top: s.y, y: s.y + s.at[i] };
+    };
+    var shown = st.boxes.map(function (b) { var s = plan.spot(b); return { c: s.c, y: s.y, end: s.y + s.h }; });
+    var ways = st.links.map(function (l) {
+      var a = place(l.from);
+      var b = place(l.to);
+      var w = { l: l, a: a, b: b, y1: a.y, y2: b.y, self: a.box === b.box };
+      var lo = Math.min(a.top, b.top);
+      var hi = Math.max(a.top, b.top);
+      w.drop = a.c === b.c && !w.self && (l.from + l.to).indexOf('/') === -1 && !shown.some(function (s) { return s.c === a.c && s.y > lo && s.y < hi; });
+      w.out = b.c > a.c || (b.c === a.c && b.top >= a.top) ? 'r' : 'l';
+      w.into = b.c === a.c ? w.out : w.out === 'r' ? 'l' : 'r';
+      w.g = [w.out === 'r' ? a.c + 1 : a.c, w.into === 'r' ? b.c + 1 : b.c];
+      return w;
+    });
+    var wires = ways.filter(function (w) { return !w.drop; });
+    // one line both in and out by the same side: the way in goes above, the way out below
+    var ins = {};
+    wires.forEach(function (w) { ins[w.l.to + w.into] = w.y2; });
+    var both = wires.filter(function (w) { return ins[w.l.from + w.out] !== undefined; }).map(function (w) { return w.l.from + w.out; });
+    wires.forEach(function (w) {
+      if (both.indexOf(w.l.from + w.out) !== -1) { w.y1 += 6; w.under = true; }
+      if (both.indexOf(w.l.to + w.into) !== -1) w.y2 -= 7;
+    });
+    var said = wires.filter(function (w) { return w.l.text && !plan.tall; });
+    var lanes = {};
+    wires.filter(function (w) { return w.g[0] !== w.g[1]; }).forEach(function (w) {
+      var key = w.l.to + w.into;
+      var right = w.out === 'r';
+      var from = right ? w.a.c + 1 : w.b.c + 1;
+      var to = right ? w.b.c - 1 : w.a.c - 1;
+      if (lanes[key] === undefined) {
+        var walls = shown.filter(function (s) { return s.c >= from && s.c <= to; }).map(function (s) { return [s.y - 9, s.end + 9]; });
+        var top = Math.min.apply(null, walls.map(function (s) { return s[0]; })) - 4;
+        var end = Math.max.apply(null, walls.map(function (s) { return s[1]; })) + 4;
+        // the words of other arrows in the gutters it passes
+        said.forEach(function (o) {
+          var left = o.out === 'r';
+          if (o !== w && o.g[0] >= from && o.g[0] <= to + 1 && !(o.g[0] === from && left) && !(o.g[0] === to + 1 && !left)) walls.push(o.under ? [o.y1 - 3, o.y1 + 20] : [o.y1 - 18, o.y1 + 3]);
+        });
+        ways.forEach(function (o) { if (o.drop && o.a.c >= from && o.a.c <= to) walls.push([Math.min(o.y1, o.y2), Math.max(o.y1, o.y2)]); });
+        var used = Object.keys(lanes).map(function (x) { return lanes[x]; });
+        var tries = [w.y2, w.y1];
+        walls.forEach(function (s) { tries.push(s[0] - 1, s[1] + 1); });
+        for (var i = 0; i < 4; i++) tries.push(top - i * 10, end + i * 10);
+        var cost = function (y) {
+          return Math.abs(w.y1 - y) + Math.abs(w.y2 - y) + (walls.some(function (s) { return y > s[0] && y < s[1]; }) ? 1e5 : 0) + (used.some(function (u) { return Math.abs(u - y) < 8; }) ? 1e4 : 0) +
+            (wires.some(function (o) { return o !== w && o.l.to !== w.l.to && Math.abs(o.y1 - y) < 5; }) ? 300 : 0);
+        };
+        lanes[key] = tries.sort(function (a, b) { return cost(a) - cost(b); })[0];
+      }
+      w.y = lanes[key];
+    });
+    // the lanes of every gutter, each with the lines that end in it
+    var tracks = {};
+    var put = function (g, key, y, side) {
+      var all = tracks[g] = tracks[g] || [];
+      var t = all.filter(function (x) { return x.key === key; })[0];
+      if (!t) all.push(t = { key: key, ports: [] });
+      t.ports.push({ y: y, side: side });
+    };
+    wires.forEach(function (w) {
+      var here = w.out === 'r' ? 'l' : 'r';
+      var there = w.into === 'l' ? 'r' : 'l';
+      var to = w.l.to + w.into;
+      var mid = w.y === undefined ? w.y1 : w.y;
+      // a step too small to see is no step
+      if (w.out !== w.into && Math.abs(mid - w.y2) < 7) { if (w.y === undefined) w.y1 = mid = w.y2; else w.y = mid = w.y2; }
+      if (w.y !== undefined && Math.abs(w.y1 - mid) >= 2) { put(w.g[0], 'by ' + to, w.y1, here); put(w.g[0], 'by ' + to, mid, there); }
+      if (w.out === w.into || Math.abs(mid - w.y2) >= 2) { put(w.g[1], to, mid, here); put(w.g[1], to, w.y2, there); }
+    });
+    Object.keys(tracks).forEach(function (g) { tracks[g] = engLaneOrder(tracks[g]); });
+    return { ways: ways, tracks: tracks };
+  }
+
+  // The order of the lanes of a gutter in which the fewest lines cross and none lie on each other
+  function engLaneOrder(all) {
+    all.forEach(function (t) {
+      var ys = t.ports.map(function (p) { return p.y; });
+      t.lo = Math.min.apply(null, ys);
+      t.hi = Math.max.apply(null, ys);
+    });
+    all.sort(function (a, b) { return (b.hi - b.lo) - (a.hi - a.lo); });
+    if (all.length > 6) return all;
+    var best = all;
+    var least = Infinity;
+    var cost = function (row) {
+      var n = 0;
+      row.forEach(function (p, i) {
+        row.forEach(function (q, j) {
+          if (i === j) return;
+          p.ports.forEach(function (a) {
+            if ((a.side === 'l' ? j < i : j > i) && a.y > q.lo - 3 && a.y < q.hi + 3) n += 1;
+            if (a.side === 'l' && j < i) q.ports.forEach(function (b) { if (b.side === 'r' && Math.abs(a.y - b.y) < 4) n += 20; });
+          });
+        });
+      });
+      return n;
+    };
+    (function walk(row, left) {
+      if (!left.length) {
+        var n = cost(row);
+        if (n < least) { least = n; best = row; }
+        return;
+      }
+      left.forEach(function (t, i) { walk(row.concat([t]), left.filter(function (_, j) { return j !== i; })); });
+    })([], all);
+    return best;
+  }
+
+  /* Where the boxes stand at this width, the same through all the steps: a box that comes later has its place kept. row: fields
+     in one line; two: the address under the name; tall: all boxes in one column. null = too wide. */
+  function engLinkPlan(canvas, fig, W, mode) {
+    var tall = mode === 'tall';
+    var cls = 'eng-node eng-box is-' + mode;
+    var plain = function () { return ''; };
+    var spots = {};
+    var cols = [];
+    var sizes = {};
+    var plan = { mode: mode, tall: tall, cls: cls, spots: spots };
+    var id = function (b) { return b.name + '|' + b.col; };
+    var measure = function (st, b, w) {
+      var html = engBoxHtml(st, b, plain, tall);
+      return sizes[w + html] = sizes[w + html] || engSize(canvas, cls, html, w);
+    };
+    var width;
+    plan.spot = function (b, st) {
+      var s = spots[id(b)];
+      var z = measure(plan.now, b, width);
+      return { c: s.c, x: s.x, y: s.y, w: tall ? width : s.w, h: z.h, at: z.at };
+    };
+    fig.states.forEach(function (st) {
+      st.boxes.forEach(function (b) {
+        if (!spots[id(b)]) spots[id(b)] = { col: b.col, at: b.at || 100 + Object.keys(spots).length, w: 0, h: 0 };
+        if (!tall) spots[id(b)].w = Math.max(spots[id(b)].w, Math.min(I18N.lang === 'en' ? W : 230, measure(st, b).w + 1), 84);
+      });
+    });
+    var order = Object.keys(spots).map(function (x) { return spots[x]; }).sort(function (a, b) { return a.col - b.col || a.at - b.at; });
+    order.forEach(function (s) { if (cols.indexOf(s.col) === -1) cols.push(s.col); });
+    order.forEach(function (s) { s.c = tall ? 0 : cols.indexOf(s.col); });
+    var n = tall ? 1 : cols.length;
+    var ws = [];
+    for (var c = 0; c < n; c++) ws.push(Math.max.apply(null, order.filter(function (s) { return s.c === c; }).map(function (s) { return s.w; })));
+    order.forEach(function (s) { s.w = ws[s.c]; });
+    var gut;
+    // the height of every box, then the room every gutter needs over all the steps
+    var settle = function () {
+      order.forEach(function (s) { s.h = 0; });
+      fig.states.forEach(function (st) { st.boxes.forEach(function (b) { var s = spots[id(b)]; s.h = Math.max(s.h, measure(st, b, width || s.w).h); }); });
+      var ends = ws.map(function () { return 0; });
+      order.forEach(function (s) { s.y = ends[s.c]; ends[s.c] += s.h + 26; });
+      var most = Math.max.apply(null, ends);
+      order.forEach(function (s) { s.y += Math.round((most - ends[s.c]) / 2); });
+      gut = ws.concat([0]).map(function () { return { l: 0, r: 0, n: 0, used: false }; });
+      plan.lo = 0;
+      plan.H = most - 26;
+      fig.states.forEach(function (st) {
+        plan.now = st;
+        var it = engLinkWays(st, plan);
+        it.ways.forEach(function (w) {
+          if (w.drop) return;
+          var a = gut[w.g[0]];
+          var b = gut[w.g[1]];
+          var said = w.l.text && !tall ? engSize(canvas, 'eng-link-n', esc(w.l.text)).w + 12 : 0;
+          a.used = b.used = true;
+          if (w.out === 'r') a.l = Math.max(a.l, said, 8); else a.r = Math.max(a.r, said, 8);
+          if (w.into === 'l') b.r = Math.max(b.r, 20); else b.l = Math.max(b.l, 20);
+          if (w.y !== undefined) { plan.lo = Math.min(plan.lo, w.y - 6); plan.H = Math.max(plan.H, w.y + 6); }
+        });
+        Object.keys(it.tracks).forEach(function (g) { gut[g].n = Math.max(gut[g].n, it.tracks[g].length); });
+      });
+      gut.forEach(function (g, i) {
+        g.w = g.used ? g.l + g.r + Math.max(0, g.n - 1) * 10 + (i && i < n ? 0 : 3) : 0;
+        if (i && i < n) g.w = Math.max(g.w, 34);
+      });
+      return gut.reduce(function (s, g) { return s + g.w; }, 0);
+    };
+    if (tall) {
+      width = W - 40;
+      for (c = 0; c < 2; c++) width = W - settle();
+      settle();
+      if (width < 150) width = 150;
+    } else {
+      var need = settle() + ws.reduce(function (a, b) { return a + b; }, 0);
+      if (need > W) return null;
+      // room left over: a little to every box and gutter, the rest around the figure
+      var more = Math.min(64, Math.floor((W - need) / (2 * n - 1)));
+      ws = ws.map(function (w) { return w + more; });
+      order.forEach(function (s) { s.w = ws[s.c]; });
+      gut.forEach(function (g, i) { if (i && i < n) g.w += more; });
+      need += more * (2 * n - 1);
+    }
+    var x = tall ? 0 : Math.floor((W - need) / 2);
+    gut.forEach(function (g, i) {
+      g.x = x;
+      x += g.w;
+      order.forEach(function (s) { if (s.c === i) { s.x = x; s.w = tall ? width : ws[i]; } });
+      x += tall ? width : ws[i] || 0;
+    });
+    order.forEach(function (s) { s.y -= plan.lo; });
+    plan.H -= plan.lo;
+    plan.gut = gut;
+    plan.n = n;
+    return plan;
+  }
+
+  function engDrawLink(canvas, fig, k, animate) {
+    var W = canvas.clientWidth;
+    var st = fig.states[k];
+    var plan = engLinkPlan(canvas, fig, W, 'row') || engLinkPlan(canvas, fig, W, 'two') || engLinkPlan(canvas, fig, W, 'tall');
+    var lit = engLinkLit(fig, k);
+    var out = { items: {}, svg: '', over: '' };
+    var wires = [];
+    plan.now = st;
+    st.boxes.forEach(function (b) {
+      var s = plan.spot(b);
+      out.items[b.name] = { x: s.x, y: s.y, w: s.w, h: s.h, cls: plan.cls + ' is-' + b.tint + lit(b.name, b.tint), html: engBoxHtml(st, b, lit, plan.tall) };
+    });
+    var it = engLinkWays(st, plan);
+    var say = function (w, x, y, on) {
+      if (w.l.text && !plan.tall || w.l.text && w.drop) out.over += '<span class="eng-link-n' + on + '" style="left:' + x + 'px;top:' + y + 'px">' + esc(w.l.text) + '</span>';
+    };
+    var laneX = function (g, key) {
+      var all = it.tracks[g] || [];
+      var i = all.map(function (t) { return t.key; }).indexOf(key);
+      var z = plan.gut[g];
+      if (i < 0) return null;
+      var last = Math.max(0, all.length - 1) * 10;
+      return z.x + z.l + (g && g < plan.n ? (z.w - z.l - z.r - last) / 2 : g ? 0 : 3) + i * 10;
+    };
+    it.ways.forEach(function (w) {
+      var on = lit(w.l.from + '>' + w.l.to);
+      var a = plan.spot(w.a.box);
+      var b = plan.spot(w.b.box);
+      if (w.drop) {
+        var down = b.y > a.y;
+        var back = it.ways.some(function (o) { return o.drop && o.l.from === w.l.to && o.l.to === w.l.from; });
+        var x = a.x + a.w / 2 + (back ? (down ? -6 : 6) : 0);
+        wires.push([on, [[x, down ? a.y + a.h + 2 : a.y - 2], [x, down ? b.y - 3 : b.y + b.h + 3]]]);
+        say(w, x + 9, (down ? a.y + a.h + b.y : b.y + b.h + a.y) / 2 - 8, on);
+        return;
+      }
+      var x1 = w.out === 'r' ? a.x + a.w + 1 : a.x - 1;
+      var x2 = w.into === 'r' ? b.x + b.w + 3 : b.x - 3;
+      var pts = [[x1, w.y1]];
+      var mid = w.y === undefined ? w.y1 : w.y;
+      var l1 = w.y === undefined ? null : laneX(w.g[0], 'by ' + w.l.to + w.into);
+      var l2 = laneX(w.g[1], w.l.to + w.into);
+      if (l1 !== null && Math.abs(w.y1 - mid) >= 2) pts.push([l1, w.y1], [l1, mid]);
+      if (l2 !== null && (w.out === w.into || Math.abs(mid - w.y2) >= 2)) pts.push([l2, mid], [l2, w.y2]);
+      pts.push([x2, w.y2]);
+      wires.push([on, pts]);
+      if (w.l.text && !plan.tall) say(w, w.out === 'r' ? x1 + 6 : x1 - 6 - engSize(canvas, 'eng-link-n', esc(w.l.text)).w, w.under ? w.y1 + 3 : w.y1 - 16, on);
+    });
+    // what the step lights lies over the rest
+    [false, true].forEach(function (now) {
+      wires.forEach(function (w) { if (Boolean(w[0]) === now) out.svg += engWire(w[1], now ? 'is-new' : ''); });
+    });
+    engPaint(canvas, out, plan.H, animate);
+  }
+
+  /* A table with names on both sides. The colors are the lanes'; a value the step changed is lit. Too narrow for its columns:
+     the values of a line stand under its name, each with the name of its column. */
+  function engDrawGrid(canvas, fig, k, animate) {
+    var cols = fig.cols.slice(1);
+    var html = function (i, tall) {
+      var st = fig.states[i];
+      var was = i ? fig.states[i - 1] : null;
+      var cell = function (l, j) {
+        var old = was && was.lines.filter(function (x) { return x.name === l.name; })[0];
+        var paint = st.paint.filter(function (p) { return (!p.line || p.line === l.name) && (!p.col || p.col === cols[j]); }).pop();
+        var on = [l.name, cols[j], l.name + '/' + cols[j]].some(function (n) { return st.on.indexOf(n) !== -1; }) || (was && (!old || old.vals[j] !== l.vals[j]));
+        return '<div class="eng-c is-' + (paint ? paint.tint : 'free') + (on ? ' is-on' + (animate ? ' is-in' : '') : '') + '">' + engText(l.vals[j]) + '</div>';
+      };
+      var name = function (l) { return '<div class="eng-c-name"><b>' + esc(l.name) + '</b>' + (l.note ? '<span>' + engText(l.note) + '</span>' : '') + '</div>'; };
+      if (tall) {
+        return '<div class="eng-g-list">' + st.lines.map(function (l) {
+          return '<div class="eng-g-line">' + name(l) + '<div class="eng-g-cells">' + cols.map(function (c, j) { return '<div class="eng-g-cell"><small>' + esc(c) + '</small>' + cell(l, j) + '</div>'; }).join('') + '</div></div>';
+        }).join('') + '</div>';
+      }
+      return '<div class="eng-c-grid eng-g" style="grid-template-columns:minmax(80px,auto) repeat(' + cols.length + ',minmax(0,1fr))"><div class="eng-c-name">' + esc(fig.cols[0]) + '</div>' +
+        cols.map(function (c) { return '<div class="eng-c-head">' + esc(c) + '</div>'; }).join('') +
+        st.lines.map(function (l) { return name(l) + cols.map(function (_, j) { return cell(l, j); }).join(''); }).join('') + '</div>';
+    };
+    var tall = false;
+    var H = 0;
+    var tries = fig.states.map(function (_, i) { return i; });
+    canvas.style.minHeight = '';
+    tries.forEach(function (i) {
+      canvas.innerHTML = html(i, false);
+      if ([].some.call(canvas.querySelectorAll('.eng-c, .eng-c-head, .eng-c-name'), function (e) { return e.scrollWidth > e.clientWidth + 1 || e.offsetHeight > 76; })) tall = true;
+    });
+    // the figure keeps the height of its tallest state
+    tries.forEach(function (i) {
+      canvas.innerHTML = html(i, tall);
+      H = Math.max(H, canvas.offsetHeight);
+    });
+    canvas.innerHTML = html(k, tall);
+    canvas.style.minHeight = H + 'px';
+  }
+
+  // The sample pictures of the plates, drawn around 0,0 in a square of about 80
+  var ENG_SAMPLES = {
+    man: '<circle cy="-25" r="7"/><path d="M-10-18h20q7 1 7 8V1l-6 4 1 29H3L0 14l-3 20h-9l1-29-6-4v-11q0-7 7-8z"/><path class="is-line" d="M-5-26h10M-13-1L20-11"/>',
+    ship: '<path d="M0-36l9 20 5 14 24 12v9l-24-4-3 11H-11l-3-11-24 4v-9l24-12 5-14z"/><path class="is-line" d="M0-26v22M-14 8h28"/>',
+    fire: '<path d="M-9 27q9 6 0 24-9-18 0-24zM9 27q9 6 0 24-9-18 0-24z"/>',
+    dot: '<circle r="18"/>',
+    land: ''
+  };
+
+  /* One sample picture in one way of drawing it. w and h are the ground it stands on */
+  function engLook(l, tint, w, h, id) {
+    // the ground with its lines, seen through a shape; by moves the lines to the side
+    var land = function (clip, by) {
+      var lines = '';
+      for (var i = -h - 14 + by; i < w; i += 14) lines += 'M' + i + ' ' + h + 'l' + h + ' ' + -h;
+      return clip + '<g class="eng-look is-land is-' + tint + ' is-m-' + l.mode + '" clip-path="url(#' + id + ')"><rect width="' + w + '" height="' + h + '"/><path class="is-line" d="' + lines + '"/></g>';
+    };
+    if (l.shape === 'land') return land('<clipPath id="' + id + '"><rect width="' + w + '" height="' + h + '"/></clipPath>', 0);
+    var z = h / 128;
+    var x = w / 2 + l.at[0] * 26 * z;
+    // the flame of a ship stands at its tail, a shadow falls a little below
+    var y = h / 2 + (l.at[1] * 15 - 4 + (l.mode === 'shadow' ? 15 : 0)) * z;
+    var put = 'transform="translate(' + x + ' ' + y + ') scale(' + z + ')"';
+    // a ripple has no colors of its own: inside its shape the ground is drawn from a little to the side
+    if (l.mode === 'ripple') return land('<clipPath id="' + id + '" ' + put + '>' + ENG_SAMPLES[l.shape].replace(/<path class="is-line"[^>]*>/g, '') + '</clipPath>', 7);
+    return '<g class="eng-look is-' + tint + ' is-m-' + l.mode + '" ' + put + '>' + ENG_SAMPLES[l.shape] + '</g>';
+  }
+
+  /* Plates on each other, seen from the side: the first is the lowest. The same pictures seen from the front, all in one
+     place, stand beside them: what is drawn later covers what was drawn before. */
+  function engDrawStack(canvas, fig, k, animate) {
+    var W = canvas.clientWidth;
+    var st = fig.states[k];
+    var was = k ? fig.states[k - 1] : null;
+    var orderOf = function (s) { return s.order.length ? s.order : s.plates.map(function (p) { return p.name; }); };
+    var order = orderOf(st);
+    var most = Math.max.apply(null, fig.states.map(function (s) { return orderOf(s).length; }));
+    var looks = fig.states.some(function (s) { return s.looks.length; });
+    var wide = W >= 560;
+    var fw = wide ? 190 : Math.min(150, Math.round(W * 0.5));
+    var fh = Math.round(fw * 0.72);
+    var lean = Math.round(fw * 0.3);
+    var ph = Math.round(fh * 0.46);
+    var tw = fw + lean;
+    var out = { items: {}, over: '' };
+    var words = function (p, old) {
+      var on = old && (old.note !== p.note || old.addr !== p.addr) ? ' is-on' : '';
+      return '<span class="eng-seg-n">' + esc(p.name) + '</span>' + (p.addr || p.note ? '<span class="eng-plate-v' + on + '">' + engText([p.addr, p.note].filter(Boolean).join(' · ')) + '</span>' : '');
+    };
+    var gap = wide ? 56 : 24;
+    var x0 = looks && wide ? fw + gap : 0;
+    var lw = W - x0 - tw - 14;
+    var tallest = 0;
+    var widest = 0;
+    fig.states.forEach(function (s) {
+      s.plates.forEach(function (p) {
+        widest = Math.max(widest, Math.min(lw, engSize(canvas, 'eng-plate-t', words(p)).w));
+        tallest = Math.max(tallest, engSize(canvas, 'eng-plate-t', words(p), lw).h);
+      });
+    });
+    var vs = Math.max(Math.round(ph * 0.92), tallest + 8);
+    var side = 20;
+    var y0 = looks && !wide ? fh + side + gap : 0;
+    var H = ph + (most - 1) * vs;
+    // the width left over goes around the figure
+    var fx = wide ? Math.floor((W - x0 - tw - 14 - widest) / 2) : 0;
+    x0 += fx;
+    var fy = (wide ? Math.max(0, Math.round((H - fh - side) / 2)) : 0) + side;
+    var before = was ? orderOf(was) : [];
+    // a plate that went over or under another
+    var moved = function (n) {
+      if (!was) return false;
+      if (before.indexOf(n) === -1) return true;
+      return order.some(function (o) { return before.indexOf(o) !== -1 && (order.indexOf(o) < order.indexOf(n)) !== (before.indexOf(o) < before.indexOf(n)) && o !== n; });
+    };
+    if (looks) {
+      out.over += '<span class="eng-lane-name" style="left:' + fx + 'px;top:' + (fy - side) + 'px">' + engTr('겹친 모습') + '</span>';
+      out.under = '<rect class="eng-land" x="' + fx + '" y="' + fy + '" width="' + fw + '" height="' + fh + '" rx="6"/>';
+    }
+    // beside sample pictures a plate without one has a round mark, each next one a little aside, to see which covers which
+    var bare = st.plates.filter(function (x) { return !st.looks.some(function (y) { return y.name === x.name; }); }).map(function (x) { return x.name; });
+    order.forEach(function (n, i) {
+      var p = st.plates.filter(function (x) { return x.name === n; })[0];
+      var old = was && was.plates.filter(function (x) { return x.name === n; })[0];
+      var l = st.looks.filter(function (x) { return x.name === n; })[0];
+      if (!l && looks) l = { mode: 'body', shape: 'dot', at: [bare.indexOf(n) - (bare.length - 1) / 2, (bare.indexOf(n) - (bare.length - 1) / 2) * 0.6] };
+      var on = st.on.indexOf(n) !== -1 || moved(n);
+      var y = y0 + (H - ph) - i * vs;
+      var pts = [[lean, 0], [tw, 0], [fw, ph], [0, ph]].map(function (q) { return q.join(','); }).join(' ');
+      var pid = 'eng-lk-' + fig.states.length + '-' + most + '-' + i + '-';
+      out.items['plate|' + n] = {
+        x: x0, y: y, w: tw, h: ph, z: i + 1, cls: 'eng-plate is-' + p.tint + (on ? ' is-on' : ''),
+        html: '<svg width="' + tw + '" height="' + ph + '"><polygon points="' + pts + '"/>' +
+          (l ? '<g transform="matrix(1 0 ' + -lean / fh + ' ' + ph / fh + ' ' + lean + ' 0)">' + engLook(l, p.tint, fw, fh, pid + 'p') + '</g>' : '') +
+          '<line x1="' + (fw + lean / 2) + '" y1="' + ph / 2 + '" x2="' + (tw + 8) + '" y2="' + ph / 2 + '"/></svg>' +
+          '<div class="eng-plate-t" style="left:' + (tw + 14) + 'px;width:max-content;max-width:' + lw + 'px;top:' + ph / 2 + 'px">' + words(p, old) + '</div>'
+      };
+      if (l) {
+        // its place is the box's, so a step moves it
+        out.items['front|' + n] = {
+          x: fx + l.at[0] * 26 * fh / 128, y: fy + l.at[1] * 15 * fh / 128, w: fw, h: fh, z: i + 1, cls: 'eng-front',
+          html: '<svg width="' + fw + '" height="' + fh + '">' + engLook({ mode: l.mode, shape: l.shape, at: [0, 0] }, p.tint, fw, fh, pid + 'f') + '</svg>'
+        };
+      }
+    });
+    engPaint(canvas, out, Math.max(y0 + H, looks ? fy + fh : 0), animate);
+  }
+
+  // The engine's distance between two boxes, from the empty pixels between them on each axis
+  function engDist(dx, dy) {
+    var L = Math.max(dx, dy);
+    var S = Math.min(dx, dy);
+    if (S <= Math.floor(L / 4)) return L;
+    var T = S + Math.floor(S / 2);
+    return L + Math.floor(T / 4) + Math.floor(T / 128) - Math.floor(L / 64) - Math.floor(L / 16);
+  }
+
+  // The line around a box that another box touches from exactly that far
+  function engReach(b, r, z) {
+    var pts = [];
+    for (var dy = 0; dy <= r; dy++) {
+      for (var dx = r; dx >= 0 && engDist(dx, dy) > r;) dx--;
+      if (dx < 0) break;
+      // the last row of every width: the corners of the pixel steps
+      if (dy > 1 && pts[pts.length - 1][0] === dx) pts.pop();
+      pts.push([dx, dy]);
+    }
+    var side = function (sx, sy) { return pts.map(function (p) { return [sx > 0 ? b.r + p[0] : b.l - p[0], sy > 0 ? b.b + p[1] : b.t - p[1]]; }); };
+    return 'M' + side(1, 1).concat(side(-1, 1).reverse(), side(-1, -1), side(1, -1).reverse()).map(function (p) { return (p[0] * z).toFixed(1) + ' ' + (p[1] * z).toFixed(1); }).join('L') + 'Z';
+  }
+
+  // The outline of an area made of rectangles, without the lines between them
+  function engUnion(rects, z) {
+    var cut = function (i) {
+      var out = [];
+      rects.forEach(function (r) { [r[i], r[i] + r[i + 2]].forEach(function (v) { if (out.indexOf(v) === -1) out.push(v); }); });
+      return out.sort(function (a, b) { return a - b; });
+    };
+    var xs = cut(0);
+    var ys = cut(1);
+    var has = function (i, j) {
+      return rects.some(function (r) { return xs[i] >= r[0] && xs[i] < r[0] + r[2] && ys[j] >= r[1] && ys[j] < r[1] + r[3] && i + 1 < xs.length && j + 1 < ys.length; });
+    };
+    var fill = '';
+    var edge = '';
+    var line = function (a, b, c, d) { edge += 'M' + a * z + ' ' + b * z + 'L' + c * z + ' ' + d * z; };
+    for (var j = 0; j + 1 < ys.length; j++) {
+      for (var i = 0; i + 1 < xs.length; i++) {
+        if (!has(i, j)) continue;
+        fill += 'M' + xs[i] * z + ' ' + ys[j] * z + 'H' + xs[i + 1] * z + 'V' + ys[j + 1] * z + 'H' + xs[i] * z + 'Z';
+        if (!has(i - 1, j)) line(xs[i], ys[j], xs[i], ys[j + 1]);
+        if (!has(i + 1, j)) line(xs[i + 1], ys[j], xs[i + 1], ys[j + 1]);
+        if (!has(i, j - 1)) line(xs[i], ys[j], xs[i + 1], ys[j]);
+        if (!has(i, j + 1)) line(xs[i], ys[j + 1], xs[i + 1], ys[j + 1]);
+      }
+    }
+    return { fill: fill, edge: edge };
+  }
+
+  /* The map from above, in game pixels. Boxes stand at their real size; the reach and the distances are worked out here.
+     With tiles, areas, ways and spots are given in tiles. */
+  function engDrawMap(canvas, fig, k, animate) {
+    var full = canvas.clientWidth;
+    var z = Math.min(full / fig.view[0], 440 / fig.view[1]);
+    var W = Math.round(fig.view[0] * z);
+    var H = Math.round(fig.view[1] * z);
+    var x0 = Math.floor((full - W) / 2);
+    var st = fig.states[k];
+    var was = k ? fig.states[k - 1] : null;
+    var out = { items: {}, under: '', svg: '', over: '' };
+    var at = {};
+    var id = 'eng-clip-' + Math.round(fig.view[0]) + '-' + Math.round(fig.view[1]);
+    var tile = fig.tile ? 32 * z : z;
+    var names = [];
+    var lit = function (n) { return st.on.indexOf(n) !== -1; };
+    // on a large map one square of the grid is several tiles
+    var grid = 32;
+    while (grid * z < 7) grid *= 2;
+    var legend = '<span class="eng-key"><i class="is-tile"></i>' + engTr(grid === 32 ? '{a}픽셀(1타일)' : '{a}픽셀({b}타일)', { a: grid, b: grid / 32 }) + '</span>' +
+      fig.keys.map(function (q) { return '<span class="eng-key"><i class="is-area is-' + q.tint + '"></i>' + esc(q.text) + '</span>'; }).join('');
+    st.bodies.forEach(function (b) {
+      at[b.name] = { l: b.x - b.box[0], t: b.y - b.box[1], r: b.x + b.box[2] + 1, b: b.y + b.box[3] + 1, x: b.x + 0.5, y: b.y + 0.5 };
+      var p = at[b.name];
+      var old = was && was.bodies.filter(function (o) { return o.name === b.name; })[0];
+      var w = engSize(canvas, 'eng-body-n', esc(b.name)).w;
+      var name = { x: (p.l + p.r) / 2 * z - w / 2, y: p.t * z - 18, w: w, h: 15 };
+      var shift = 0;
+      st.bodies.forEach(function (o) {
+        var l = (o.x - o.box[0]) * z;
+        var r = (o.x + o.box[2] + 1) * z;
+        if (o === b || name.y >= (o.y + o.box[3] + 1) * z || name.y + 15 <= (o.y - o.box[1]) * z || name.x >= r || name.x + w <= l) return;
+        var by = o.x > b.x ? l - name.x - w - 2 : r - name.x + 2;
+        if (Math.abs(by) < w / 3) shift = by;
+      });
+      name.x += shift;
+      names.forEach(function (o) { if (name.x < o.x + o.w && o.x < name.x + w && Math.abs(name.y - o.y) < 15) name.y = o.y - 16; });
+      names.push(name);
+      out.items[b.name] = {
+        x: x0 + p.l * z, y: p.t * z, w: (p.r - p.l) * z, h: (p.b - p.t) * z,
+        cls: 'eng-node eng-body is-' + b.tint + (lit(b.name) || (old && (old.x !== b.x || old.y !== b.y)) ? ' is-on' : ''),
+        html: '<span class="eng-body-n" style="bottom:calc(100% + ' + (p.t * z - 15 - name.y) + 'px)' + (shift ? ';transform:translateX(' + shift + 'px)' : '') + '">' + esc(b.name) + '</span><i style="left:' + (p.x - p.l) * z + 'px;top:' + (p.y - p.t) * z + 'px"></i>'
+      };
+    });
+    var g = '<rect class="eng-land" width="' + W + '" height="' + H + '" rx="6"/>';
+    var edges = '';
+    st.areas.forEach(function (a) {
+      var u = engUnion(a.rects, tile);
+      g += '<path class="eng-area is-' + a.tint + '" d="' + u.fill + '"/>';
+      edges += '<path class="eng-area-e is-' + a.tint + (lit(a.name) ? ' is-new' : '') + '" d="' + u.edge + '"/>';
+    });
+    for (var i = grid; i < fig.view[0]; i += grid) g += engLine(i * z, 0, i * z, H, 'eng-rule is-part');
+    for (i = grid; i < fig.view[1]; i += grid) g += engLine(0, i * z, W, i * z, 'eng-rule is-part');
+    g += edges;
+    st.reach.slice().sort(function (a, b) { return a.round - b.round; }).forEach(function (r) {
+      var b = at[r.of];
+      g += r.round
+        ? '<rect class="eng-round" x="' + (b.l - r.r) * z + '" y="' + (b.t - r.r) * z + '" width="' + (b.r - b.l + 2 * r.r) * z + '" height="' + (b.b - b.t + 2 * r.r) * z + '" rx="' + r.r * z + '"/>'
+        : '<path class="eng-reach" d="' + engReach(b, r.r, z) + '"/>';
+      if (r.text) legend += '<span class="eng-key"><i class="' + (r.round ? 'is-round' : 'is-reach') + '"></i>' + esc(r.text) + '</span>';
+    });
+    out.under = '<defs><clipPath id="' + id + '"><rect width="' + W + '" height="' + H + '" rx="6"/></clipPath></defs><g transform="translate(' + x0 + ' 0)"><g clip-path="url(#' + id + ')">' + g + '</g></g>';
+    // a label keeps inside the map and goes under the ones already there
+    var taken = st.bodies.map(function (b) { var p = at[b.name]; return { x: p.l * z, y: p.t * z - 18, w: (p.r - p.l) * z, h: (p.b - p.t) * z + 18 }; });
+    taken = taken.concat(names);
+    var label = function (cls, html, x, y, side) {
+      var s = engSize(canvas, cls, html);
+      x = Math.round(Math.max(2, Math.min(W - s.w - 2, side === 'r' ? x : x - s.w / 2)));
+      taken.forEach(function (o) { if (x < o.x + o.w && o.x < x + s.w && y < o.y + o.h && o.y < y + s.h) y = o.y + o.h + 2; });
+      y = Math.round(Math.max(2, Math.min(H - s.h - 2, y)));
+      taken.push({ x: x, y: y, w: s.w, h: s.h });
+      out.over += '<span class="' + cls + '" style="left:' + (x0 + x) + 'px;top:' + y + 'px">' + html + '</span>';
+    };
+    var bar = function (x1, y1, x2, y2) {
+      var flat = y1 === y2;
+      return engLine(x0 + x1 * z, y1 * z, x0 + x2 * z, y2 * z, 'eng-gauge') +
+        [[x1, y1], [x2, y2]].map(function (p) { return engLine(x0 + p[0] * z - (flat ? 0 : 4), p[1] * z - (flat ? 4 : 0), x0 + p[0] * z + (flat ? 0 : 4), p[1] * z + (flat ? 4 : 0), 'eng-gauge'); }).join('');
+    };
+    st.areas.forEach(function (a) {
+      a.rects.forEach(function (r) { if (r[4]) label('eng-area-n is-' + a.tint, esc(r[4]), (r[0] + r[2] / 2) * tile, (r[1] + r[3] / 2) * tile - 8); });
+    });
+    st.paths.forEach(function (p) {
+      var pts = p.pts.map(function (q) { return [x0 + q[0] * tile, q[1] * tile]; });
+      out.svg += engWire(pts, lit(p.name) ? 'is-new' : '');
+      if (!p.text) return;
+      // the words stand at the middle of the longest part
+      var best = 0;
+      var len = function (n) { return Math.hypot(pts[n + 1][0] - pts[n][0], pts[n + 1][1] - pts[n][1]); };
+      for (var n = 1; n + 1 < pts.length; n++) if (len(n) > len(best)) best = n;
+      label('eng-gauge-n' + (lit(p.name) ? '' : ' is-plain'), esc(p.text), (pts[best][0] + pts[best + 1][0]) / 2 - x0, (pts[best][1] + pts[best + 1][1]) / 2 + 4);
+    });
+    st.spots.forEach(function (p) {
+      out.svg += '<circle class="eng-pin-dot' + (lit(p.name) ? ' is-new' : '') + '" cx="' + (x0 + p.x * tile) + '" cy="' + p.y * tile + '" r="4"/>';
+      if (p.text) label('eng-gauge-n' + (lit(p.name) ? '' : ' is-plain'), esc(p.text), p.x * tile + 8, p.y * tile - 8, 'r');
+    });
+    st.gauges.forEach(function (q) {
+      var a = at[q.a];
+      var b = at[q.b];
+      if (q.center) {
+        // over the boxes: it runs from center to center
+        out.over += '<svg class="eng-over" width="' + full + '" height="' + H + '">' + engLine(x0 + a.x * z, a.y * z, x0 + b.x * z, b.y * z, 'eng-center') + '</svg>';
+        var far = Math.sqrt((a.x - b.x) * (a.x - b.x) + (a.y - b.y) * (a.y - b.y));
+        label('eng-gauge-n is-plain', esc(q.text) + ' ' + Math.round(far * 10) / 10, (a.x + b.x) / 2 * z, (a.y + b.y) / 2 * z - 19);
+        return;
+      }
+      var dx = Math.max(0, b.l - a.r, a.l - b.r);
+      var dy = Math.max(0, b.t - a.b, a.t - b.b);
+      var d = engDist(dx, dy);
+      var near = st.reach.filter(function (r) { return r.of === q.a && !r.round; })[0];
+      // down (or up) from the side of the first box, then across to the second
+      var gx = dx ? (b.l > a.r ? a.r : a.l) : Math.min(a.r, b.r);
+      var gy = dy ? (b.t > a.b ? b.t : b.b) : Math.min(a.b, b.b);
+      if (dy) {
+        out.svg += bar(gx, b.t > a.b ? a.b : a.t, gx, gy);
+        label('eng-gauge-n', engTr('세로') + ' ' + dy, gx * z + 6, (gy + (b.t > a.b ? a.b : a.t)) / 2 * z - 8, 'r');
+      }
+      if (dx) {
+        out.svg += bar(gx, gy, b.l > a.r ? b.l : b.r, gy);
+        label('eng-gauge-n', engTr('가로') + ' ' + dx, (gx + (b.l > a.r ? b.l : b.r)) / 2 * z, gy * z + (dy && b.t > a.b ? -21 : 5));
+      }
+      label('eng-far ' + (!near || d <= near.r ? 'is-use' : 'is-die'), engTr('거리') + ' ' + d + (q.text ? '<b>' + esc(q.text) + '</b>' : ''), b.x * z, b.b * z + 6);
+    });
+    out.over += '<div class="eng-keys" style="top:' + (H + 10) + 'px;left:' + x0 + 'px;width:' + W + 'px">' + legend + '</div>';
+    engPaint(canvas, out, H + 10 + engSize(canvas, 'eng-keys', legend, W).h, animate);
+  }
+
+  /* A value worked out line by line. A name inside a line stands with the value it has at this step. */
+  function engDrawCalc(canvas, fig, k, animate) {
+    var st = fig.states[k];
+    var was = k ? fig.states[k - 1] : null;
+    var now = {};
+    var old = {};
+    st.vals.concat(st.calcs).forEach(function (v) { now[v.name] = v.val; });
+    if (was) was.vals.concat(was.calcs).forEach(function (v) { old[v.name] = v.val; });
+    var on = function (n) { return was && old[n] !== now[n] ? ' is-on' + (animate ? ' is-in' : '') : ''; };
+    var names = Object.keys(now).sort(function (a, b) { return b.length - a.length; });
+    var expr = function (t, self) {
+      var out = '';
+      while (t) {
+        var n = names.filter(function (x) { return x !== self && t.indexOf(x) === 0; })[0];
+        if (n) out += '<span class="eng-x' + on(n) + '"><small>' + esc(n) + '</small><b>' + esc(now[n]) + '</b></span>';
+        else out += esc(t.charAt(0));
+        t = t.slice(n ? n.length : 1);
+      }
+      // a division stays on one line
+      return out.replace(/ ÷ /g, '\u00a0÷\u00a0');
+    };
+    canvas.innerHTML = '<div class="eng-vals">' + st.vals.map(function (v) {
+      return '<div class="eng-val"><span class="eng-val-n">' + esc(v.name) + '</span><span class="eng-val-a">' + engText(v.addr || '') + '</span><div class="eng-c is-use' + on(v.name) + '">' + esc(v.val) + '</div></div>';
+    }).join('') + '</div><div class="eng-calcs">' + st.calcs.map(function (c, i) {
+      return '<div class="eng-calc' + (i === st.calcs.length - 1 ? ' is-last' : '') + '"><span class="eng-calc-n">' + esc(c.name) + '</span>' +
+        '<div class="eng-calc-x"><div>' + expr(c.expr, c.name) + '</div>' + (c.note ? '<small>' + engText(c.note) + '</small>' : '') + '</div>' +
+        '<div class="eng-c' + on(c.name) + '">' + esc(c.val) + '</div></div>';
+    }).join('') + '</div>';
+  }
+
+  // Back in the document: the place it was read at. The browser puts its own remembered place after the event, so once more after it.
+  function engKeepPlace(y) {
+    window.scrollTo(0, y);
+    requestAnimationFrame(function () { if (state.section === 'engine') window.scrollTo(0, y); });
+  }
+
+  function engGo(slug, scene) {
+    var x = { sec: 'engine', doc: slug, scene: scene || 0 };
+    if (state.dwin) dwinLeave(function () { xsecGo(x, null); });
+    else xsecGo(x, null);
+  }
+
+  function engBind() {
+    if (state.eng.bound) return;
+    state.eng.bound = true;
+    document.addEventListener('click', function (e) {
+      var go = e.target.closest('[data-eng-go]');
+      if (go) { engGo(go.getAttribute('data-eng-go')); return; }
+      if (state.section !== 'engine') return;
+      var row = e.target.closest('[data-eng-row]');
+      if (row) { openDictModal(row.getAttribute('data-eng-row'), row); return; }
+      var fold = e.target.closest('[data-eng-fold]');
+      if (fold) {
+        var g = fold.getAttribute('data-eng-fold');
+        state.eng.shut[g] = !state.eng.shut[g];
+        state.sectionPanes.engine.side.innerHTML = engSidebar();
+        var again = state.sectionPanes.engine.side.querySelector('[data-eng-fold="' + g + '"]');
+        if (again) again.focus({ preventScroll: true });
+        return;
+      }
+      var pick = e.target.closest('.sec-side [data-eng-doc]');
+      if (pick) { secHandleSidePick('engine', pick.getAttribute('data-eng-doc')); return; }
+      var move = e.target.closest('[data-eng-move]');
+      if (move) {
+        var sec = engScene(move).el;
+        engStep(move, parseInt(sec.getAttribute('data-eng-at') || '0', 10) + parseInt(move.getAttribute('data-eng-move'), 10));
+        return;
+      }
+      var step = e.target.closest('[data-eng-step]');
+      if (step) engStep(step, parseInt(step.getAttribute('data-eng-step'), 10));
+    });
+    document.addEventListener('keydown', function (e) {
+      if (state.section !== 'engine' || state.dwin) return;
+      var li = e.target.closest ? e.target.closest('[data-eng-step]') : null;
+      if (li && (e.key === 'Enter' || e.key === ' ') && e.target === li) {
+        e.preventDefault();
+        engStep(li, parseInt(li.getAttribute('data-eng-step'), 10));
+      }
+    });
+    window.addEventListener('scroll', function () {
+      if (state.section === 'engine' && !state.scrollLocked) state.eng.y = window.scrollY;
+    }, { passive: true });
+  }
+
+  /* The rock check (scene check|dolmen): pick a unit, and see what each request for an animation meets in the Iscript of its
+     main image. The way there: units -> flingy -> sprites -> images -> Iscript. A script's list is filled up with one 0 to an
+     even number of slots; in the original scripts a list that is not filled up ends in a used slot, so a 0 at the end is no slot. */
+  function engDrawDolmen(canvas, fig, k, animate) {
+    // what happens, the animations it asks for (attacks: the first shot, then the next ones), a short note
+    var ASKS = [
+      ['걷기', [11], '움직이기 시작할 때'],
+      ['비비다 멈춤', [12], '도착해서 멈출 때도'],
+      ['지상 공격', [2, 5], '첫 발 2, 다음 발 5'],
+      ['공중 공격', [3, 6], '첫 발 3, 다음 발 6'],
+      ['죽음', [1], ''],
+      ['건물 완성', [16], '건물만']
+    ];
+    var ROCK = '<svg class="eng-d-rock" viewBox="0 0 16 12" aria-hidden="true"><path d="M1 3.6 3.2 1h9.6L15 3.6 14 5H2zM3.8 6h2.6v5.2H3.8zM9.6 6h2.6v5.2H9.6z"/></svg>';
+    var units = state.datTables.get('units');
+    var get = function (table, col, i) { return datRaw(state.datTables.get(table)._col[col], i); };
+
+    var paint = function () {
+      var u = state.eng.unit;
+      var image = get('sprites', 'image', get('flingy', 'sprite', get('units', 'flingy', u)));
+      var full = get('images', 'usesFullIscript', image) & 1;
+      var script = state.iscById.get(get('images', 'iscript', image));
+      var count = script.slots.length - (script.slots[script.slots.length - 1] ? 0 : 1);
+      var kindOf = function (n) {
+        if (!full && n > 1) return 'skip';
+        if (n >= count) return 'far';
+        return script.slots[n] ? 'play' : 'rock';
+      };
+      var WORDS = { rock: ['바위', 'die'], far: ['알 수 없음', 'hide'], skip: ['무시', 'free'], play: ['있음', 'use'] };
+      var val = function (name, addr, html) {
+        return '<div class="eng-val"><span class="eng-val-n">' + esc(engTr(name)) + '</span><span class="eng-val-a">' + engText(addr) + '</span><div class="eng-c">' + html + '</div></div>';
+      };
+      canvas.querySelector('.eng-d-name').textContent = datItemName(units, u);
+      canvas.querySelector('.eng-vals').innerHTML =
+        val('주 이미지', '0x666160', '<button type="button" class="eng-d-go" data-dat-go="images:' + image + '">' + image + '</button>') +
+        val('전체 스크립트', '0x66D4D8', String(full)) +
+        val('Iscript', '0x66EC48', '<button type="button" class="eng-d-go" data-isc-go="script:' + script.id + '">' + script.id + '</button>') +
+        val('동작 칸 수', '', String(count));
+      canvas.querySelector('.eng-d-rows').innerHTML = '<div class="eng-d-row is-top">' + ['요청하는 동작', '칸의 값', '결과'].map(function (t) { return '<span>' + esc(engTr(t)) + '</span>'; }).join('') + '</div>' + ASKS.filter(function (a) {
+        return a[1][0] !== 16 || get('units', 'traitFlags', u) & 1;
+      }).map(function (a) {
+        var kinds = a[1].map(kindOf);
+        // two animations of one attack: the worse of the two
+        var kind = Object.keys(WORDS).filter(function (w) { return kinds.indexOf(w) !== -1; })[0];
+        var at = a[1].map(function (n, i) { return kinds[i] === 'play' ? iscPos(script.slots[n]) : kinds[i] === 'rock' ? '0' : ''; });
+        if (at[0] === at[1]) at.pop();
+        return '<div class="eng-d-row"><div class="eng-d-ask"><b>' + esc(engTr(a[0])) + '</b><span class="eng-d-no">' + a[1].join(' · ') + '</span>' + (a[2] ? '<small>' + esc(engTr(a[2])) + '</small>' : '') + '</div>' +
+          '<span class="eng-d-at mono">' + at.filter(Boolean).join('<br>') + '</span>' +
+          '<div class="eng-c is-' + WORDS[kind][1] + '"><span>' + (kind === 'rock' ? ROCK : '') + esc(engTr(WORDS[kind][0])) + '</span></div></div>';
+      }).join('');
+    };
+
+    var pick = function (button) {
+      var list = function (q) {
+        var words = q.toLowerCase().split(/\s+/).filter(Boolean);
+        var rows = units.names.map(function (name, i) {
+          var hit = words.every(function (w) { return /^\d+$/.test(w) ? Number(w) === i : name.toLowerCase().indexOf(w) !== -1; });
+          return hit ? '<button type="button" class="trg-vrow trg-vlink' + (i === state.eng.unit ? ' is-on' : '') + '" data-eng-unit="' + i + '"><span class="trg-vno mono">' + i + '</span><span class="trg-vname" data-tr-skip>' + esc(name) + '</span></button>' : '';
+        }).join('');
+        return rows ? '<div class="trg-card trg-vlist">' + rows + '</div>' : '<div class="u-modal-empty">일치 없음</div>';
+      };
+      openModal({
+        title: engTr('유닛'),
+        toolbar: '<input type="search" class="u-modal-search" placeholder="번호 · 이름 검색" aria-label="번호 · 이름 검색" autocomplete="off" spellcheck="false">',
+        body: list(''),
+        size: 'md',
+        tall: true,
+        opener: button,
+        onMount: function (bar, body) {
+          var show = function (html) {
+            if (html) { body.innerHTML = html; body.scrollTop = 0; }
+            var rows = body.querySelector('.trg-vlist');
+            if (rows) rows.onclick = function (e) {
+              var row = e.target.closest('[data-eng-unit]');
+              if (!row) return;
+              rows.onclick = null;  // a second click while the window closes would step back once more
+              state.eng.unit = Number(row.getAttribute('data-eng-unit'));
+              paint();
+              requestCloseOverlay('common');
+            };
+          };
+          var input = bar.querySelector('input');
+          input.addEventListener('input', function () { show(list(input.value)); });
+          show('');
+          body.querySelector('.is-on').scrollIntoView({ block: 'center' });
+        }
+      });
+    };
+
+    if (state.eng.unit === undefined) state.eng.unit = 162;
+    if (!canvas.querySelector('.eng-d-pick')) {
+      canvas.innerHTML = '<button type="button" class="compact-btn eng-d-pick" aria-haspopup="dialog" aria-controls="common-modal"><span class="eng-d-name" data-tr-skip></span><span class="scope-caret" aria-hidden="true">▾</span></button>' +
+        '<div class="eng-vals"></div><div class="eng-d-rows"></div>';
+      canvas.querySelector('.eng-d-pick').onclick = function (e) { pick(e.currentTarget); };
+    }
+    paint();
   }
 
   /* Download section: one card (zip name, the screen language's JSON count and size, 받기); 받기 opens the 받을 파일 window
@@ -7395,6 +9124,7 @@
     if (state.section === 'iscript') {
       return { sec: 'iscript', mode: state.isc.mode, isc: state.isc.stack.map(function (e) { return Object.assign({}, e); }) };
     }
+    if (state.section === 'engine') return { sec: 'engine', doc: state.eng.doc };
     return null;
   }
 
@@ -7454,6 +9184,8 @@
       state.trg.view = trgOp && !trgIsCompact() && typeof x.view === 'number' ? x.view : -1;
       state.trg.vq = '';
       has = Boolean(trgOp);
+    } else if (x.sec === 'engine') {
+      if (x.doc && x.doc !== state.eng.doc) { state.eng.doc = x.doc; state.eng.y = 0; }
     }
     setSection(x.sec, { updateHash: false });
     if (has) {
@@ -9764,6 +11496,8 @@
     if (row.a && topicLinks('eud:0x' + row.a.toUpperCase())) {
       html.push('<div class="detail-section detail-actions">' + topicLinks('eud:0x' + row.a.toUpperCase()) + '</div>');
     }
+    // v3.37: the Engine documents that speak of this address
+    if (engLinks(row.id)) html.push('<div class="detail-section detail-actions"><div class="topic-links">' + engLinks(row.id) + '</div></div>');
     if (row.id === FN_KIND_ROW.unitinfo && state.unitInfoFns.length > 0) {
       html.push(
         '<div class="detail-section detail-actions">' +
