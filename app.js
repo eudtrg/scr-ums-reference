@@ -5016,7 +5016,33 @@
     return null;
   }
 
+  // The panel narrows the list, rows wrap to other heights: the row in hand (else the first one in view) keeps its place on the
+  // screen. DAT rows keep one height and its list has a scroll box of its own (datFit)
+  function secHoldRow(secId) {
+    var refs = state.sectionPanes && state.sectionPanes[secId];
+    if (secId === 'dat' || trgIsCompact() || state.scrollLocked || state.section !== secId || !refs || !refs.body) return null;
+    var inView = function (r) {
+      var b = r.getBoundingClientRect();
+      return b.bottom > 160 && b.top < window.innerHeight;
+    };
+    var key = state.sectionFocus && state.sectionFocus[secId];
+    var row = key === '' || key === null || key === undefined ? null : refs.body.querySelector(secRowSelector(secId, key, false));
+    if (!row) row = refs.body.querySelector('.trg-main tr.selected');  // closing: the key is gone by now
+    if (!row || !inView(row)) row = Array.prototype.find.call(refs.body.querySelectorAll('.trg-main tbody > tr'), inView);
+    if (!row) return null;
+    var y = row.getBoundingClientRect().top;
+    var place = function () {
+      var d = row.isConnected ? row.getBoundingClientRect().top - y : 0;
+      if (d) window.scrollBy(0, d);
+    };
+    return function () {
+      place();
+      if (!secHasDetail(secId)) requestAnimationFrame(place);  // closing goes back in history: the browser puts its old scroll place after this
+    };
+  }
+
   function secRefreshPanel(secId) {
+    var hold = secHoldRow(secId);
     if (secId === 'triggers') trgRefreshPanel();
     else if (secId === 'dat') datRefreshPanel();
     else if (secId === 'chk') chkRefreshPanel();
@@ -5024,6 +5050,7 @@
     else if (secId === 'iscript') iscRefreshPanel();
     else if (secId === 'ai') aiRefreshPanel();
     syncLayoutClasses();
+    if (hold) hold();
   }
 
   function secClearDetail(secId) {

@@ -2678,6 +2678,19 @@ html[lang="en"] .item-win[data-tr-sec="chk"] .trg-ko {
     width: auto;
   }
 
+  /* Opcode lists (Iscript, AI Script) beside their panel: the arguments fold away (the panel lists them) and what it does takes
+     the room. The column itself stays: the group rows of Iscript span all four */
+  .trg-split.has-detail .isc-table:not(.dat-table) th:nth-child(3),
+  .trg-split.has-detail .isc-table:not(.dat-table) td.isc-argc {
+    width: 0;
+    padding-left: 0;
+    padding-right: 0;
+    overflow: hidden;
+    font-size: 0;
+    line-height: 0;
+    visibility: hidden;
+  }
+
   /* CHK: the size takes what its text needs, the meaning takes the rest */
   .chk-table:not(.isc-table) th:nth-child(2) {
     width: auto;
